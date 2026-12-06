@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from guster import cli  # noqa: E402
 from guster.executor import ApplyError, apply_plan  # noqa: E402
 from guster.planner import load_plan  # noqa: E402
-from guster.util import save_json, write_private, write_text  # noqa: E402
+from guster.util import read_text, save_json, write_private, write_text  # noqa: E402
 
 
 def write(path: Path, text: str) -> None:
@@ -120,6 +120,63 @@ class FileModeTests(Sandbox):
         )
         self.assertTrue(result["ok"], result)
         self.assertEqual(mode_of(script), 0o755)
+
+
+class ReadTextLimitTests(unittest.TestCase):
+    """read_text(limit) reads `limit` characters off the handle: exactly what
+    reading the whole file and slicing returned, without pulling the whole file."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="guster-read-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_a_limited_read_is_character_for_character_the_whole_file_slice(self) -> None:
+        payloads = {
+            "ascii": b"# Title\n" + b"plain ascii line\n" * 400,
+            "multibyte": ("# 标题\n中文与 e\u0301moji \U0001f9ed\n" * 300).encode("utf-8"),
+            "crlf": ("line one\r\nline two\r\n\r\nline three\r\n" * 150).encode("utf-8"),
+            "invalid-bytes": b"name: \xff\xfe\npath: \xc3(\x80\n---\nbody \xe4\xb8\n" + b"\x00" * 200 + b"\xe4\xb8",
+            "short": "short\n".encode("utf-8"),
+        }
+        for name, payload in payloads.items():
+            path = self.tmp / f"{name}.md"
+            path.write_bytes(payload)
+            whole = path.read_text(encoding="utf-8", errors="replace")
+            with self.subTest(file=name, limit=None):
+                self.assertEqual(read_text(path), whole)
+            for limit in (1, 2, 3, 10, 999, 1000, 1001, 5000, 1_000_000):
+                with self.subTest(file=name, limit=limit):
+                    self.assertEqual(read_text(path, limit=limit), whole[:limit])
+        self.assertEqual(read_text(self.tmp / "absent.md", limit=10), "")
+        self.assertEqual(read_text(self.tmp, limit=10), "")  # a directory
+
+    def test_a_limited_read_pulls_no_more_bytes_than_the_limit_can_hold(self) -> None:
+        path = self.tmp / "big.json"
+        path.write_bytes(b'{"filler": "' + b"x" * (16 * 1024 * 1024) + b'"}')
+        pulled = []
+        real_open = Path.open
+
+        def counting_open(self, *args, **kwargs):
+            handle = real_open(self, *args, **kwargs)
+            raw = handle.buffer.raw
+            for name in ("read", "readall", "readinto"):
+                real_read = getattr(raw, name)
+
+                def counted(*positional, _real_read=real_read, **keywords):
+                    result = _real_read(*positional, **keywords)
+                    pulled.append(result if isinstance(result, int) else len(result))
+                    return result
+
+                setattr(raw, name, counted)
+            return handle
+
+        with mock.patch.object(Path, "open", counting_open):
+            text = read_text(path, limit=1_000_000)
+        self.assertEqual(len(text), 1_000_000)
+        self.assertTrue(pulled, "no read reached the file: the counter is blind")
+        # four bytes is the widest one character can take
+        self.assertLessEqual(sum(pulled), 4 * 1_000_000)
+        self.assertLess(sum(pulled), path.stat().st_size // 4)
 
 
 class RollbackTests(Sandbox):

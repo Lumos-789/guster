@@ -112,13 +112,17 @@ def today_iso() -> str:
 
 
 def read_text(path: Path, limit: Optional[int] = None) -> str:
+    if limit is None:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        # `handle.read(limit)` bounds memory by the limit, not by the file; decoding and newlines match read_text.
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            return handle.read(limit)
     except OSError:
         return ""
-    if limit is not None and len(text) > limit:
-        return text[:limit]
-    return text
 
 
 def _replace_atomically(path: Path, text: str, mode: Optional[int]) -> None:
