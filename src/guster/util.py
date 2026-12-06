@@ -472,6 +472,25 @@ def first_heading(text: str, fallback: str = "") -> str:
     return fallback
 
 
+def record_walk_error(errors: Optional[List[str]], exc: OSError, root: Optional[os.PathLike] = None) -> None:
+    """`<directory>: <reason>`, once per directory: two walks that meet the same
+    unreadable directory under different spellings must not count it twice."""
+    if errors is None:
+        return
+    raw = exc.filename or root
+    try:
+        directory = str(Path(raw).resolve())
+    except OSError:
+        directory = str(raw)
+    message = f"{directory}: {exc.strerror or exc}"
+    if message not in errors:
+        errors.append(message)
+
+
+def walk_error_path(message: str) -> str:
+    return message.rsplit(": ", 1)[0]
+
+
 def iter_files(
     root: Path,
     suffixes: Optional[Set[str]] = None,
@@ -484,12 +503,7 @@ def iter_files(
         return
     skip = EXCLUDE_DIRS if skip_dirs is None else skip_dirs
     root = root.resolve()
-
-    def on_error(exc: OSError) -> None:
-        if errors is not None:
-            errors.append(f"{exc.filename or root}: {exc.strerror or exc}")
-
-    for current, dirs, files in os.walk(root, onerror=on_error):
+    for current, dirs, files in os.walk(root, onerror=lambda exc: record_walk_error(errors, exc, root)):
         current_path = Path(current)
         depth = len(current_path.relative_to(root).parts)
         if max_depth is not None and depth >= max_depth:
@@ -503,7 +517,8 @@ def iter_files(
 
 
 def is_git_root(path: Path) -> bool:
-    return (path / ".git").exists()
+    # os.path.exists: Path.exists() raises inside an unreadable directory on Python 3.9.
+    return os.path.exists(path / ".git")
 
 
 def find_git_roots(roots: Sequence[Path], max_depth: int = 5) -> List[Path]:
@@ -886,7 +901,7 @@ def resolve_pointer(
         return None
     candidates: List[Path] = [(root / expanded).resolve() for root in anchors]
     for candidate in candidates:
-        if candidate.exists():
+        if os.path.exists(candidate):
             return candidate
     return candidates[0]
 

@@ -42,6 +42,7 @@ RULE_ACTION_HINTS = {
     "tmp-overdue": "archive or delete overdue files in .agents/tmp",
     "governance-overlap": "reduce competing frameworks to one primary document",
     "host-manifest-drift": "synchronize plugin manifest versions",
+    "scan-incomplete": "restore read access to the unreadable directories, then re-run the scan",
 }
 
 

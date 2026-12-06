@@ -22,6 +22,7 @@ from .util import (
     parse_frontmatter,
     parse_register_rows,
     read_text,
+    record_walk_error,
     relative,
     sha256_file,
     sha256_text,
@@ -255,6 +256,7 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
     projects: List[Dict[str, Any]] = []
     project_tracked: Dict[str, Optional[Set[str]]] = {}
     used_ids: Set[str] = set()
+    walk_errors: List[str] = []
     for root in sorted(project_roots, key=lambda item: str(item)):
         tracked = git_tracked(root)
         project_tracked[str(root)] = tracked
@@ -264,6 +266,7 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
             tracked=tracked,
             now=config.now,
             taken=used_ids,
+            errors=walk_errors,
         )
         used_ids.add(project["id"])
         projects.append(project)
@@ -271,7 +274,6 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
     mark_containers(projects)
     index_texts = load_index_texts(home, hub, projects)
 
-    walk_errors: List[str] = []
     artifacts: List[Dict[str, Any]] = []
     zones = [
         item
@@ -391,8 +393,9 @@ def scan_project(
     tracked: Optional[Set[str]],
     now: str,
     taken: Optional[Set[str]] = None,
+    errors: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    agent_files = find_agent_files(root, max_depth=3)
+    agent_files = find_agent_files(root, max_depth=3, errors=errors)
     agents_dir = root / ".agents"
     agents_entries: List[str] = []
     standard_slots: List[str] = []
@@ -458,14 +461,16 @@ def unique_project_id(name: str, root: Path, taken: Optional[Set[str]] = None) -
     return base
 
 
-def find_agent_files(root: Path, max_depth: int = 3) -> List[Path]:
+def find_agent_files(
+    root: Path, max_depth: int = 3, errors: Optional[List[str]] = None
+) -> List[Path]:
     results: List[Path] = []
     for name in ("AGENTS.md", "CLAUDE.md"):
         candidate = root / name
         if candidate.is_file():
             results.append(candidate)
     root_depth = len(root.resolve().parts)
-    for current, dirs, files in os.walk(root):
+    for current, dirs, files in os.walk(root, onerror=lambda exc: record_walk_error(errors, exc, root)):
         current_path = Path(current)
         depth = len(current_path.resolve().parts) - root_depth
         if depth >= max_depth:

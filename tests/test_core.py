@@ -2360,15 +2360,85 @@ class DataAndConcurrencyTests(unittest.TestCase):
         (locked / "hidden.md").write_text("# Locked\n", encoding="utf-8")
         os.chmod(locked, 0o000)
         try:
-            config = self.scan_config([])
+            config = self.scan_config([], scope="machine")
             registry = scan(config)
             self.assertGreaterEqual(registry["scan_errors"]["count"], 1)
             policy = run_policy(registry, config)
             self.assertGreaterEqual(policy["stats"]["scan_walk_errors"], 1)
             metrics = compute_metrics(registry, policy)
             self.assertGreaterEqual(metrics["raw"]["scan_walk_errors"], 1)
+            incomplete = [
+                item for item in policy["findings"] if item["rule"] == "scan-incomplete"
+            ]
+            self.assertEqual([item["path"] for item in incomplete], [str(locked.resolve())])
+            self.assertEqual(incomplete[0]["severity"], "high")
+            self.assertIn("Permission denied", incomplete[0]["message"])
         finally:
             os.chmod(locked, 0o755)
+
+    def test_unreadable_project_subdirectory_is_a_finding_not_a_skip(self):
+        import subprocess
+
+        project = self.make_project("locked", "app", plan_text="# Plan\n\n**最后更新**: 2026-11-01\n")
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        locked = project / "vendor" / "locked"
+        write(locked / "AGENTS.md", "# Hidden\n")
+        os.chmod(locked, 0o000)
+        try:
+            config = self.scan_config([project])
+            registry = scan(config)
+            policy = run_policy(registry, config)
+        finally:
+            os.chmod(locked, 0o755)
+        self.assertEqual(registry["scan_errors"]["count"], 1)
+        [example] = registry["scan_errors"]["examples"]
+        self.assertTrue(example.endswith(": Permission denied"), example)
+        self.assertEqual(Path(example.rsplit(": ", 1)[0]).resolve(), locked.resolve())
+        incomplete = [item for item in policy["findings"] if item["rule"] == "scan-incomplete"]
+        self.assertEqual(len(incomplete), 1)
+        self.assertEqual(incomplete[0]["path"], str(locked.resolve()))
+        self.assertEqual(incomplete[0]["evidence"]["count"], 1)
+
+    def test_scoped_run_reports_only_in_scope_unreadable_directories(self):
+        locked = self.home / ".agents" / "wiki" / "locked"
+        locked.mkdir(parents=True)
+        (locked / "hidden.md").write_text("# Locked\n", encoding="utf-8")
+        project = self.make_project("scoped", "app", plan_text="# Plan\n\n**最后更新**: 2026-11-01\n")
+        os.chmod(locked, 0o000)
+        try:
+            config = self.scan_config([project])
+            registry = scan(config)
+            policy = run_policy(registry, config)
+        finally:
+            os.chmod(locked, 0o755)
+        self.assertEqual(registry["scan_errors"]["count"], 1)
+        self.assertNotIn("scan-incomplete", {item["rule"] for item in policy["findings"]})
+
+    def test_doctor_names_unreadable_directories_and_exits_2(self):
+        import subprocess
+
+        project = self.make_project("quiet", "app", plan_text="# Plan\n\n**最后更新**: 2026-11-01\n")
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        write(project / ".agents" / "wiki" / "note.md", "# Note\n")
+        agents = project / ".agents"
+        # the index points into the directories that are about to become unreadable
+        write(agents / "README.md", "# Index\n\n| File |\n|---|\n| `plans/plan.md` |\n| `wiki/note.md` |\n")
+        for slot in ("wiki", "plans"):
+            os.chmod(agents / slot, 0o000)
+        try:
+            code, out, err = self.run_cli(
+                ["doctor", "--root", str(project), "--scope", "project", "--state-dir", str(self.state)]
+            )
+        finally:
+            for slot in ("wiki", "plans"):
+                os.chmod(agents / slot, 0o755)
+        self.assertEqual(code, 2, err)
+        self.assertNotIn("Errno", err)
+        self.assertIn("scan-incomplete", out)
+        for slot in ("wiki", "plans"):
+            self.assertIn(str((agents / slot).resolve()), out)
+        self.assertIn("Permission denied", out)
+        self.assertIn("Restore read access", out)
 
 
 class ReportPlanRegistryTests(unittest.TestCase):

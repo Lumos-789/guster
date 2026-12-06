@@ -28,6 +28,7 @@ from .util import (
     read_text,
     relative,
     resolve_pointer,
+    walk_error_path,
 )
 
 
@@ -258,7 +259,9 @@ def run_policy(
         if project.get("git_state") == "error"
     ]
     skills = registry.get("skills", [])
+    scoped = scope_roots(config)
 
+    findings.extend(_check_scan_completeness(registry, scoped))
     findings.extend(_check_resident_budget(home, hub, scope, stats))
     if scope != "hub":
         findings.extend(_check_skill_metadata(skills, home, stats))
@@ -284,7 +287,6 @@ def run_policy(
         _check_registry_drift(registry, config, hub_layout, stats, previous_registry)
     )
 
-    scoped = scope_roots(config)
     if scoped is not None:
         kept = [
             item for item in findings if in_scope_path(item.get("path", ""), scoped)
@@ -353,6 +355,35 @@ def _cap_rule(findings: List[Dict[str, Any]], rule: str, limit: int) -> List[Dic
         {"rule": rule, "total": len(mine), "listed": limit},
     )
     return [item for item in findings if item["rule"] != rule] + mine[:limit] + [notice]
+
+
+def _check_scan_completeness(
+    registry: Dict[str, Any], scoped: Optional[List[Path]]
+) -> List[Dict[str, Any]]:
+    """A directory the scan could not read is reported, never only counted: its
+    files are missing from every denominator and every other rule. A scoped run
+    counts the directories inside its scope only."""
+    scan_errors = registry.get("scan_errors") or {}
+    examples = [str(item) for item in (scan_errors.get("examples") or [])]
+    if scoped is not None:
+        examples = [item for item in examples if in_scope_path(walk_error_path(item), scoped)]
+    if not examples:
+        return []
+    count = int(scan_errors.get("count") or 0) if scoped is None else len(examples)
+    listed = "; ".join(examples[:3])
+    more = len(examples) - 3
+    return [
+        finding(
+            "scan-incomplete",
+            "high",
+            "Scan skipped unreadable directories",
+            walk_error_path(examples[0]),
+            f"{count} director{'y is' if count == 1 else 'ies are'} unreadable, so their files "
+            f"are missing from this report: {listed}" + (f" (and {more} more)" if more > 0 else ""),
+            "Restore read access to the listed directories (or remove them), then re-run.",
+            {"count": count, "examples": examples},
+        )
+    ]
 
 
 def _check_resident_budget(
@@ -1005,7 +1036,7 @@ def _check_pointers(
             if resolved is None:
                 continue
             stats["pointers_checked"] += 1
-            if resolved.exists():
+            if os.path.exists(resolved):
                 stats["pointers_valid"] += 1
             else:
                 broken.append(pointer)
