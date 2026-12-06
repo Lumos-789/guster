@@ -197,7 +197,13 @@ as the gate and CHI as the trend.
 
 A directory the scan could not read is a `high` `scan-incomplete` finding
 instead of a quieter report: whatever lives in it is missing from every count
-until read access is restored. The finding sits outside CHI.
+until read access is restored. The finding sits outside CHI. It covers every
+directory the discovery stage looks into — project roots, `.agents/`, skill and
+tool directories, zones, the hub and the credentials root — with the same
+answer on Python 3.9 and on newer Pythons; a run with a scope counts the
+directories inside that scope only. A root, zone or hub that cannot be checked
+at all (its parent is unreadable) is refused before the scan with
+`cannot be checked` and exit 1.
 
 A dimension with no evidence is reported as `n/a` and dropped from the weighted
 sum instead of scoring 1.0: an empty denominator means "not measured", not

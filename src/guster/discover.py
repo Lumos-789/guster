@@ -2,12 +2,21 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import __version__
 from .layout import load_governance_docs, resolve_hub_layout
+from .probe import (
+    declared_entry,
+    list_dir,
+    probe_exists,
+    probe_is_dir,
+    probe_is_file,
+    record_walk_error,
+)
 from .util import (
     EXCLUDE_DIRS,
     find_git_roots,
@@ -23,7 +32,6 @@ from .util import (
     parse_frontmatter,
     parse_register_rows,
     read_text,
-    record_walk_error,
     relative,
     sha256_file,
     sha256_text,
@@ -252,26 +260,28 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
     home = config.home
     hub = config.hub
     scope = config.scope
-    roots = [root for root in config.roots if root.exists()]
-    git_roots = find_git_roots(roots, max_depth=config.max_depth)
+    # Every probe and listing in the scan reports here a directory it could not
+    # read, so the finding never depends on which of them reached the directory.
+    walk_errors: List[str] = []
+    roots = [root for root in config.roots if probe_exists(root, walk_errors)]
+    git_roots = find_git_roots(roots, max_depth=config.max_depth, errors=walk_errors)
     project_roots: List[Path] = list(git_roots)
     known = {item.resolve() for item in project_roots}
     for root in roots:
         resolved = root.resolve()
         if resolved in known:
             continue
-        if resolved == home.resolve() and not has_project_marker(root):
+        if resolved == home.resolve() and not has_project_marker(root, walk_errors):
             # `~/.agents/` is the user-level context root; the home directory is
             # a workspace, not a project, unless it carries its own markers.
             continue
-        if looks_like_project(root):
+        if looks_like_project(root, walk_errors):
             project_roots.append(root)
             known.add(resolved)
 
     projects: List[Dict[str, Any]] = []
     project_tracked: Dict[str, Optional[Set[str]]] = {}
     used_ids: Set[str] = set()
-    walk_errors: List[str] = []
     for root in sorted(project_roots, key=lambda item: str(item)):
         tracked, git_error = git_tracked(root)
         project_tracked[str(root)] = tracked
@@ -294,7 +304,7 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
     zones = [
         item
         for item in config.zones
-        if Path(item["path"]).expanduser().is_dir()
+        if probe_is_dir(Path(item["path"]).expanduser(), walk_errors)
     ]
     if scope != "hub":
         artifacts.extend(scan_project_agents(projects, index_texts, project_tracked, walk_errors))
@@ -309,7 +319,7 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
         # that inflates ICR/FRS/PHR denominators and depresses the score.
         artifacts = [item for item in artifacts if in_scope_path(item["path"], scoped)]
 
-    skills = scan_skills(home) if scope != "hub" else []
+    skills = scan_skills(home, walk_errors) if scope != "hub" else []
     topics = derive_topics(artifacts, skills)
     secret_files = scan_secret_files(
         home,
@@ -320,9 +330,9 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
         include_home=scope != "hub",
         errors=walk_errors,
     )
-    credential_registry = scan_credential_registry(home)
-    inline_bearers = scan_inline_bearers(home) if scope != "hub" else []
-    governance_docs = find_governance_docs(home, hub)
+    credential_registry = scan_credential_registry(home, walk_errors)
+    inline_bearers = scan_inline_bearers(home, walk_errors) if scope != "hub" else []
+    governance_docs = find_governance_docs(home, hub, walk_errors)
     if governance_docs is not None and scope == "hub" and hub:
         governance_docs = [item for item in governance_docs if in_scope_path(item, scoped or [])]
     manifests = scan_plugin_manifests(config.plugin_root) if scope != "hub" else {}
@@ -342,7 +352,7 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
         "zones": [
             {
                 "path": str(Path(item["path"]).expanduser()),
-                "tools": count_zone_tools(Path(item["path"]).expanduser()),
+                "tools": count_zone_tools(Path(item["path"]).expanduser(), walk_errors),
             }
             for item in zones
         ],
@@ -385,19 +395,19 @@ def mark_containers(projects: List[Dict[str, Any]]) -> None:
         project["container"] = any(root in other.parents for other in roots if other != root)
 
 
-def looks_like_project(root: Path) -> bool:
+def looks_like_project(root: Path, errors: Optional[List[str]] = None) -> bool:
     return (
-        has_project_marker(root)
-        or (root / ".agents").is_dir()
-        or (root / "skills").is_dir()
+        has_project_marker(root, errors)
+        or probe_is_dir(root / ".agents", errors)
+        or probe_is_dir(root / "skills", errors)
     )
 
 
-def has_project_marker(root: Path) -> bool:
+def has_project_marker(root: Path, errors: Optional[List[str]] = None) -> bool:
     return (
-        (root / "AGENTS.md").is_file()
-        or (root / "CLAUDE.md").is_file()
-        or (root / "package.json").is_file()
+        probe_is_file(root / "AGENTS.md", errors)
+        or probe_is_file(root / "CLAUDE.md", errors)
+        or probe_is_file(root / "package.json", errors)
     )
 
 
@@ -415,14 +425,13 @@ def scan_project(
     agents_entries: List[str] = []
     standard_slots: List[str] = []
     has_index = False
-    if agents_dir.is_dir():
-        try:
-            agents_entries = sorted(
-                item.name for item in agents_dir.iterdir() if item.name != ".DS_Store"
-            )
-        except OSError:
-            agents_entries = []
-        standard_slots = [slot for slot in STANDARD_AGENTS_SLOTS if (agents_dir / slot).exists()]
+    if probe_is_dir(agents_dir, errors):
+        agents_entries = [
+            item.name for item in list_dir(agents_dir, errors) if item.name != ".DS_Store"
+        ]
+        standard_slots = [
+            slot for slot in STANDARD_AGENTS_SLOTS if probe_exists(agents_dir / slot, errors)
+        ]
         has_index = agents_index_present(agents_dir)
 
     status = "unknown"
@@ -440,12 +449,12 @@ def scan_project(
         "group": group,
         "git_root": str(root),
         "agent_files": [relative(path, root) for path in agent_files],
-        "agents_dir": str(agents_dir) if agents_dir.is_dir() else None,
+        "agents_dir": str(agents_dir) if probe_is_dir(agents_dir, errors) else None,
         "agents_entries": agents_entries,
         "standard_slots": standard_slots,
         "has_index": has_index,
-        "skills": find_project_skills(root),
-        "tools": find_project_tools(root),
+        "skills": find_project_skills(root, errors),
+        "tools": find_project_tools(root, errors),
         "status": status,
         "last_scan": now,
         "container": False,
@@ -483,7 +492,7 @@ def find_agent_files(
     results: List[Path] = []
     for name in ("AGENTS.md", "CLAUDE.md"):
         candidate = root / name
-        if candidate.is_file():
+        if probe_is_file(candidate, errors):
             results.append(candidate)
     root_depth = len(root.resolve().parts)
     for current, dirs, files in os.walk(root, onerror=lambda exc: record_walk_error(errors, exc, root)):
@@ -500,30 +509,32 @@ def find_agent_files(
         )
         for name in ("AGENTS.md", "CLAUDE.md"):
             candidate = current_path / name
-            if candidate.is_file() and candidate not in results:
+            if probe_is_file(candidate, errors) and candidate not in results:
                 results.append(candidate)
     return sorted(results, key=lambda item: str(item))
 
 
-def find_project_skills(root: Path) -> List[str]:
+def find_project_skills(root: Path, errors: Optional[List[str]] = None) -> List[str]:
     roots = [root / "skills", root / ".agents" / "skills", root / ".claude" / "skills"]
     found: List[str] = []
     for skill_root in roots:
-        if not skill_root.is_dir():
+        if not probe_is_dir(skill_root, errors):
             continue
-        for child in sorted(skill_root.iterdir()):
-            if (child / "SKILL.md").is_file():
+        for child in list_dir(skill_root, errors):
+            if probe_is_file(child / "SKILL.md", errors):
                 found.append(str(child))
     return found
 
 
-def find_project_tools(root: Path) -> List[str]:
+def find_project_tools(root: Path, errors: Optional[List[str]] = None) -> List[str]:
     tools_root = root / "tools"
-    if not tools_root.is_dir():
+    if not probe_is_dir(tools_root, errors):
         return []
     found: List[str] = []
-    for child in sorted(tools_root.iterdir()):
-        if child.is_dir() and ((child / "AGENTS.md").exists() or (child / "README.md").exists()):
+    for child in list_dir(tools_root, errors):
+        if probe_is_dir(child, errors) and (
+            probe_exists(child / "AGENTS.md", errors) or probe_exists(child / "README.md", errors)
+        ):
             found.append(str(child))
     return found
 
@@ -627,7 +638,7 @@ def scan_project_agents(
         agents_path = Path(agents_dir)
         index_text = index_texts.get(f"project:{project['id']}", "")
         index_path = agents_path / "README.md"
-        if index_path.is_file() and not index_path.is_symlink():
+        if probe_is_file(index_path, errors) and not os.path.islink(index_path):
             records.append(
                 artifact_record(
                     index_path, "instruction", "instruction", "project", project["id"], None, tracked, root
@@ -640,9 +651,9 @@ def scan_project_agents(
             ("archive", "archive", "evidence"),
         ):
             slot_root = agents_path / slot
-            if not slot_root.is_dir():
+            if not probe_is_dir(slot_root, errors):
                 continue
-            if slot_root.is_symlink():
+            if os.path.islink(slot_root):
                 # A shared slot (e.g. a wiki linked from a sibling checkout) is
                 # scanned under the project that owns the real directory.
                 continue
@@ -650,7 +661,7 @@ def scan_project_agents(
                 if "openspec" in path.parts[:-1]:
                     # OpenSpec store config and change metadata are state, not knowledge.
                     continue
-                if path.is_symlink():
+                if os.path.islink(path):
                     continue
                 indexed = is_indexed(path.name, index_text) if kind == "knowledge" else None
                 records.append(
@@ -671,7 +682,7 @@ def scan_hub_knowledge(
     knowledge_index = index_texts.get("hub", "")
     layout = resolve_hub_layout(hub)
     knowledge_index_path = layout["knowledge"] / "README.md"
-    if knowledge_index_path.is_file():
+    if probe_is_file(knowledge_index_path, errors):
         records.append(
             artifact_record(
                 knowledge_index_path, "instruction", "instruction", "project", None, None, tracked, hub
@@ -679,7 +690,7 @@ def scan_hub_knowledge(
         )
     for name in ("AGENTS.md", "README.md"):
         entry = hub / name
-        if entry.is_file():
+        if probe_is_file(entry, errors):
             records.append(
                 artifact_record(entry, "instruction", "instruction", "project", None, None, tracked, hub)
             )
@@ -689,9 +700,9 @@ def scan_hub_knowledge(
     # directory under the knowledge root (general/, projects/, machines/, ...)
     # is scanned as hub knowledge and index-checked against the README.
     knowledge_root = layout["knowledge"]
-    if knowledge_root.is_dir():
-        for child in sorted(knowledge_root.iterdir()):
-            if not child.is_dir() or child.name.startswith(".") or child.name in EXCLUDE_DIRS:
+    if probe_is_dir(knowledge_root, errors):
+        for child in list_dir(knowledge_root, errors):
+            if child.name.startswith(".") or child.name in EXCLUDE_DIRS or not probe_is_dir(child, errors):
                 continue
             groups.append((child, "knowledge", "knowledge", child.name, True, default_suffixes))
     groups.extend([
@@ -703,7 +714,7 @@ def scan_hub_knowledge(
         (hub / ".agents" / "plans", "plan", "state", "project", False, default_suffixes),
     ])
     for root, kind, plane, scope, check_index, suffixes in groups:
-        if not root.is_dir():
+        if not probe_is_dir(root, errors):
             continue
         # A repository checked out inside a hub section is a project with its
         # own scan, never hub state or knowledge: the walk stops at its root.
@@ -715,7 +726,7 @@ def scan_hub_knowledge(
                 artifact_record(path, kind, plane, scope, None, indexed, tracked, hub)
             )
     strategy = hub / "strategy.md"
-    if strategy.is_file():
+    if probe_is_file(strategy, errors):
         records.append(
             artifact_record(
                 strategy, "state", "state", "project", None, None, tracked, hub
@@ -736,12 +747,12 @@ def scan_local_wiki(
     errors: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     root = home / ".agents" / "wiki"
-    if not root.is_dir():
+    if not probe_is_dir(root, errors):
         return []
     index_text = index_texts.get("local_wiki", "")
     records: List[Dict[str, Any]] = []
     for path in iter_files(root, suffixes={".md"}, skip_dirs=EXCLUDE_DIRS | {"assets"}, errors=errors):
-        if path.is_symlink():
+        if os.path.islink(path):
             # Compatibility links point at a canonical file already counted.
             continue
         records.append(
@@ -757,22 +768,24 @@ def scan_local_wiki(
     return records
 
 
-def count_zone_tools(root: Path) -> int:
+def count_zone_tools(root: Path, errors: Optional[List[str]] = None) -> int:
     """Tool count for a zone summary: flat zones hold tools at depth 1,
     grouped zones (like vendor/acme) hold them at depth 2."""
-    if not root.is_dir():
+    if not probe_is_dir(root, errors):
         return 0
     count = 0
-    for child in sorted(root.iterdir()):
-        if not child.is_dir() or child.name.startswith("."):
+    for child in list_dir(root, errors):
+        if child.name.startswith(".") or not probe_is_dir(child, errors):
             continue
-        if (child / "AGENTS.md").exists() or (child / "README.md").exists():
+        if probe_exists(child / "AGENTS.md", errors) or probe_exists(child / "README.md", errors):
             count += 1
             continue
-        for grandchild in sorted(child.iterdir()):
-            if not grandchild.is_dir() or grandchild.name.startswith("."):
+        for grandchild in list_dir(child, errors):
+            if grandchild.name.startswith(".") or not probe_is_dir(grandchild, errors):
                 continue
-            if (grandchild / "AGENTS.md").exists() or (grandchild / "README.md").exists():
+            if probe_exists(grandchild / "AGENTS.md", errors) or probe_exists(
+                grandchild / "README.md", errors
+            ):
                 count += 1
     return count
 
@@ -792,7 +805,7 @@ def scan_zones(
     for zone in zones:
         root = Path(zone["path"]).expanduser()
         for path in iter_files(root, suffixes={".md"}, max_depth=3, errors=errors):
-            if path.is_symlink() or path.name not in {"AGENTS.md", "README.md"}:
+            if os.path.islink(path) or path.name not in {"AGENTS.md", "README.md"}:
                 continue
             records.append(
                 artifact_record(
@@ -828,15 +841,15 @@ def extra_skill_roots() -> List[Tuple[str, Path]]:
                 f"GUSTER_EXTRA_SKILL_ROOTS host {name.strip()!r} directory must be an "
                 f"absolute path: {root}"
             )
-        if not root.is_dir():
-            raise ValueError(
-                f"GUSTER_EXTRA_SKILL_ROOTS host {name.strip()!r} directory does not exist: {root}"
-            )
+        host = f"GUSTER_EXTRA_SKILL_ROOTS host {name.strip()!r} directory"
+        info = declared_entry(root, host)
+        if info is None or not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"{host} does not exist: {root}")
         roots.append((name.strip(), root))
     return roots
 
 
-def scan_skills(home: Path) -> List[Dict[str, Any]]:
+def scan_skills(home: Path, errors: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     roots = [
         ("agents", home / ".agents" / "skills"),
         ("codex", home / ".codex" / "skills"),
@@ -845,9 +858,12 @@ def scan_skills(home: Path) -> List[Dict[str, Any]]:
     ] + extra_skill_roots()
     raw: List[Dict[str, Any]] = []
     for host, root in roots:
-        if not root.is_dir():
+        if not probe_is_dir(root, errors):
             continue
-        for skill_md in sorted(root.glob("*/SKILL.md")):
+        for child in list_dir(root, errors):
+            skill_md = child / "SKILL.md"
+            if not probe_is_file(skill_md, errors):
+                continue
             text = read_text(skill_md, limit=500_000)
             frontmatter, _ = parse_frontmatter(text)
             name = frontmatter.get("name") or skill_md.parent.name
@@ -896,25 +912,23 @@ def is_env_secret_name(name: str) -> bool:
     return name.startswith(".env.") and not name.lower().endswith(ENV_PLACEHOLDER_SUFFIXES)
 
 
-def find_env_files(root: Path, max_depth: int = SECRET_ENV_DEPTH) -> List[Path]:
+def find_env_files(
+    root: Path, max_depth: int = SECRET_ENV_DEPTH, errors: Optional[List[str]] = None
+) -> List[Path]:
     """`.env` files under a project, bounded by depth so the scan stays cheap."""
     found: List[Path] = []
     stack: List[Tuple[Path, int]] = [(root, 0)]
     while stack:
         current, depth = stack.pop()
-        try:
-            entries = list(current.iterdir())
-        except OSError:
-            continue
-        for entry in entries:
-            if entry.is_file() and is_env_secret_name(entry.name):
+        for entry in list_dir(current, errors):
+            if probe_is_file(entry, errors) and is_env_secret_name(entry.name):
                 found.append(entry)
             elif (
-                entry.is_dir()
+                probe_is_dir(entry, errors)
                 and depth < max_depth
                 and not entry.name.startswith(".")
                 and entry.name not in EXCLUDE_DIRS
-                and not entry.is_symlink()
+                and not os.path.islink(entry)
             ):
                 stack.append((entry, depth + 1))
     return sorted(found)
@@ -932,15 +946,15 @@ def scan_secret_files(
     candidates: List[Path] = []
     if include_home:
         for root in (home / ".agents" / "credentials",):
-            if root.is_dir():
+            if probe_is_dir(root, errors):
                 candidates.extend(
                     path
                     for path in iter_files(root, errors=errors)
-                    if path.is_file() and path.suffix.lower() != ".md"
+                    if probe_is_file(path, errors) and path.suffix.lower() != ".md"
                 )
     if hub:
         tools_root = resolve_hub_layout(hub).get("tools")
-        if tools_root and tools_root.is_dir():
+        if tools_root and probe_is_dir(tools_root, errors):
             for path in iter_files(tools_root, max_depth=3, errors=errors):
                 if (
                     path.name in SECRET_SUFFIX_NAMES
@@ -950,9 +964,9 @@ def scan_secret_files(
                 ):
                     candidates.append(path)
     for zone in zones:
-        candidates.extend(find_env_files(Path(zone["path"]).expanduser()))
+        candidates.extend(find_env_files(Path(zone["path"]).expanduser(), errors=errors))
     for project in projects:
-        candidates.extend(find_env_files(Path(project["path"])))
+        candidates.extend(find_env_files(Path(project["path"]), errors=errors))
 
     tracked_sets: Dict[str, Optional[Set[str]]] = {
         str(Path(key).resolve()): value for key, value in project_tracked.items()
@@ -1010,12 +1024,13 @@ def nearest_git_root(start: Path) -> Optional[Path]:
         cursor = cursor.parent
 
 
-def scan_credential_registry(home: Path) -> Dict[str, Any]:
+def scan_credential_registry(home: Path, errors: Optional[List[str]] = None) -> Dict[str, Any]:
     """Read the credential registry table; it never contains secret values."""
     path = home / ".agents" / "credentials" / "registry.md"
     entries: List[Dict[str, str]] = []
     warnings: List[str] = []
-    if path.is_file():
+    present = probe_is_file(path, errors)
+    if present:
         for line_no, line in enumerate(read_text(path, limit=1_000_000).splitlines(), start=1):
             stripped = line.strip()
             if not stripped.startswith("|"):
@@ -1048,7 +1063,7 @@ def scan_credential_registry(home: Path) -> Dict[str, Any]:
                 }
             )
     return {
-        "path": str(path) if path.is_file() else None,
+        "path": str(path) if present else None,
         "entries": entries,
         "parse_warnings": warnings,
     }
@@ -1065,11 +1080,11 @@ def infer_secret_kind(path: Path) -> str:
     return "file"
 
 
-def scan_inline_bearers(home: Path) -> List[Dict[str, Any]]:
+def scan_inline_bearers(home: Path, errors: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     records: List[Dict[str, Any]] = []
     for raw in INLINE_CONFIG_FILES:
         path = home / raw[2:] if raw.startswith("~/") else Path(raw)
-        if not path.is_file():
+        if not probe_is_file(path, errors):
             continue
         text = read_text(path, limit=2_000_000)
         values: List[str] = []
@@ -1087,7 +1102,9 @@ def scan_inline_bearers(home: Path) -> List[Dict[str, Any]]:
     return records
 
 
-def find_governance_docs(home: Path, hub: Optional[Path]) -> Optional[List[str]]:
+def find_governance_docs(
+    home: Path, hub: Optional[Path], errors: Optional[List[str]] = None
+) -> Optional[List[str]]:
     # Framework docs, not topic authorities. A doc that labels itself a facet
     # ("分册") belongs to the primary framework and does not compete with it.
     named = load_governance_docs(hub)
@@ -1097,13 +1114,15 @@ def find_governance_docs(home: Path, hub: Optional[Path]) -> Optional[List[str]]
     candidates: List[Path] = []
     if hub:
         general = resolve_hub_layout(hub)["knowledge"] / "general"
-        if general.is_dir():
-            candidates.extend(path for path in general.iterdir() if path.name in wanted)
-    candidates.extend(
-        path
-        for path in (home / ".agents" / "wiki").glob("*.md")
-        if path.name in wanted
-    )
+        if probe_is_dir(general, errors):
+            candidates.extend(path for path in list_dir(general, errors) if path.name in wanted)
+    wiki = home / ".agents" / "wiki"
+    if probe_is_dir(wiki, errors):
+        candidates.extend(
+            path
+            for path in list_dir(wiki, errors)
+            if path.name.endswith(".md") and path.name in wanted
+        )
     primary = []
     for path in candidates:
         header = "\n".join(read_text(path, limit=4000).splitlines()[:5])
@@ -1130,7 +1149,7 @@ def scan_plugin_manifests(plugin_root: Optional[Path]) -> Dict[str, Any]:
             error = "not a JSON object"
         manifests[label] = {
             "path": str(path),
-            "exists": path.is_file(),
+            "exists": os.path.isfile(path),
             "version": data.get("version") if isinstance(data, dict) else None,
             "name": data.get("name") if isinstance(data, dict) else None,
             "error": error,
@@ -1146,7 +1165,7 @@ def count_registry_entries(hub: Optional[Path], errors: Optional[List[str]] = No
     if not hub:
         return 0
     path = hub.expanduser().resolve() / "register" / "projects.yaml"
-    if not path.is_file():
+    if not probe_is_file(path, errors):
         return 0
     return len(parse_register_rows(read_text(path, limit=1_000_000)))
 

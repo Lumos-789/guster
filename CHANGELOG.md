@@ -2,16 +2,22 @@
 
 ## 0.9.8 — 2026-12-06
 
-- **Unreadable directories are reported, not skipped.** A directory the scan
-  could not read only incremented a counter: the report came out cleaner and
-  `doctor` stayed at exit 0, and on Python 3.9 the run stopped with
-  `Permission denied`. Every unreadable directory is now one `high`
-  `scan-incomplete` finding that names the directory and the reason, and
-  `doctor`/`check` exit 2 until read access is restored. The finding sits
-  outside CHI, and a scoped run counts the directories inside its scope only.
-  Two existence probes that raised on Python 3.9 when an index pointed into an
-  unreadable directory now answer "not found" there, as they already did on
-  newer Pythons.
+- **Unreadable directories are reported, not skipped.** Only the two file
+  walks noticed one before, and only as a counter; every other probe read it
+  as "not there" on newer Pythons and stopped the run with `Permission denied`
+  on Python 3.9. Every probe and listing in the discovery stage now reports
+  into one list, each directory once: the one `high` `scan-incomplete` finding,
+  so `doctor`/`check` exit 2 until read access is restored, alike on Python
+  3.9 and 3.14. It sits outside CHI; a scoped run counts its own directories.
+  With the same rule: a readable but unsearchable directory is reported and no
+  empty record is invented for its files; a root, zone or hub under an
+  unreadable parent is refused as `<label> cannot be checked: <path>
+  (<reason>)` (exit 1, was "does not exist" or `Permission denied`);
+  `credentials` and `zones list` refuse an unreadable directory (exit 1)
+  instead of an empty list or a count without it. Not scan results: a state
+  directory that cannot be created still stops the command (exit 1), and an
+  unreadable directory four or more levels below a project root under
+  `.agents/tmp/` is not reported.
 - **The ZCode payload ships `package.json`.** The plugin self-check compares
   the Codex, ZCode and package manifests. The ZCode marketplace payload is
   copied from the npm `files` list, which did not name `package.json`, so a
@@ -185,7 +191,7 @@
   paths only, and an external section is declared by editing `hub.yaml`; the
   plugin's agent instructions say that `export` always writes a report; two
   source comments and one test fixture use neutral example names.
-- Verified on Python 3.9.6 and 3.14 (350 tests each), plus the three node tests.
+- Verified on Python 3.9.6 and 3.14 (377 tests each), plus the three node tests.
 
 ## 0.9.7 — 2026-11-26
 

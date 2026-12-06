@@ -14,6 +14,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
+from .probe import list_dir, probe_exists, probe_is_dir, probe_listed, record_walk_error, stat_entry
+
 try:
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX hosts
@@ -506,25 +508,6 @@ def first_heading(text: str, fallback: str = "") -> str:
     return fallback
 
 
-def record_walk_error(errors: Optional[List[str]], exc: OSError, root: Optional[os.PathLike] = None) -> None:
-    """`<directory>: <reason>`, once per directory: two walks that meet the same
-    unreadable directory under different spellings must not count it twice."""
-    if errors is None:
-        return
-    raw = exc.filename or root
-    try:
-        directory = str(Path(raw).resolve())
-    except OSError:
-        directory = str(raw)
-    message = f"{directory}: {exc.strerror or exc}"
-    if message not in errors:
-        errors.append(message)
-
-
-def walk_error_path(message: str) -> str:
-    return message.rsplit(": ", 1)[0]
-
-
 def iter_files(
     root: Path,
     suffixes: Optional[Set[str]] = None,
@@ -533,7 +516,7 @@ def iter_files(
     errors: Optional[List[str]] = None,
     prune: Optional[Callable[[Path], bool]] = None,
 ) -> Iterator[Path]:
-    if not root.exists():
+    if not probe_exists(root, errors):
         return
     skip = EXCLUDE_DIRS if skip_dirs is None else skip_dirs
     root = root.resolve()
@@ -547,6 +530,8 @@ def iter_files(
             path = current_path / name
             if suffixes is not None and path.suffix.lower() not in suffixes:
                 continue
+            if not probe_listed(path, errors):
+                continue
             yield path
 
 
@@ -555,7 +540,9 @@ def is_git_root(path: Path) -> bool:
     return os.path.exists(path / ".git")
 
 
-def find_git_roots(roots: Sequence[Path], max_depth: int = 5) -> List[Path]:
+def find_git_roots(
+    roots: Sequence[Path], max_depth: int = 5, errors: Optional[List[str]] = None
+) -> List[Path]:
     found: List[Path] = []
     seen: Set[str] = set()
 
@@ -567,21 +554,17 @@ def find_git_roots(roots: Sequence[Path], max_depth: int = 5) -> List[Path]:
         if resolved in seen:
             return
         seen.add(resolved)
-        if not path.is_dir():
+        if not probe_is_dir(path, errors):
             return
         if is_git_root(path):
             found.append(path)
             return
         if depth >= max_depth:
             return
-        try:
-            entries = sorted(path.iterdir(), key=lambda item: item.name)
-        except OSError:
-            return
-        for entry in entries:
+        for entry in list_dir(path, errors):
             if entry.name in EXCLUDE_DIRS or entry.name.startswith("."):
                 continue
-            if entry.is_dir():
+            if probe_is_dir(entry, errors):
                 visit(entry, depth + 1)
 
     for root in roots:
@@ -615,10 +598,20 @@ def _run_git(root: Path, args: Sequence[str], timeout: int) -> Tuple[Optional[by
     return result.stdout, None, stderr
 
 
+def has_git_dir(root: Path) -> bool:
+    """`.git` under `root`. One that cannot be looked for raises: whether this is
+    a repository is then unknown, which is not "nothing is tracked"."""
+    return stat_entry(root / ".git") is not None
+
+
 def git_tracked(root: Path) -> Tuple[Optional[Set[str]], Optional[str]]:
     """Tracked paths plus why git could not give them; a None set means git
     could not answer, never a silent empty set."""
-    if not (root / ".git").exists():
+    try:
+        repository = has_git_dir(root)
+    except OSError as exc:
+        return None, f"cannot tell whether it is a git repository: {exc.strerror}"
+    if not repository:
         return set(), None
     output, error, _ = _run_git(root, ["ls-files", "-z"], timeout=10)
     if output is None:
@@ -634,7 +627,11 @@ def git_tracked(root: Path) -> Tuple[Optional[Set[str]], Optional[str]]:
 def git_last_commit_dates(root: Path) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
     """Map repo-relative paths to the newest commit date, plus why git could not
     give them; a None map means git failed, an empty one that there was nothing to read."""
-    if not (root / ".git").exists():
+    try:
+        repository = has_git_dir(root)
+    except OSError as exc:
+        return None, f"cannot tell whether it is a git repository: {exc.strerror}"
+    if not repository:
         return {}, None
     output, error, stderr = _run_git(
         root, ["log", "--format=%x00%cI", "--name-only"], timeout=30
@@ -897,7 +894,7 @@ def find_repo_root(start: Path) -> Optional[Path]:
     """Nearest enclosing git work tree; `.claude/` and `.agents/` docs address the repo root."""
     cursor = start
     for _ in range(8):
-        if (cursor / ".git").exists():
+        if is_git_root(cursor):
             return cursor
         if cursor.parent == cursor:
             return None
@@ -940,7 +937,8 @@ def resolve_pointer(
     if config_roots:
         # Anchors follow the user's declared roots, never hardcoded layouts.
         anchors.extend(config_roots)
-    if not any((root / anchor).exists() for root in anchors):
+    # os.path.exists: Path.exists() raises inside an unreadable directory on Python 3.9.
+    if not any(os.path.exists(root / anchor) for root in anchors):
         # A bare relative path only counts as a pointer when its first segment
         # exists in one of the known roots. Otherwise it is prose about another repo.
         return None

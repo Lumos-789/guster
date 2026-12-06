@@ -30,8 +30,11 @@ from .util import (
     read_text,
     relative,
     resolve_pointer,
-    walk_error_path,
 )
+from .probe import walk_error_path
+
+# This stage probes with os.path: a directory the scan could not read is already a
+# scan-incomplete finding, and Path.is_file() and friends raise there on Python 3.9.
 
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -58,7 +61,7 @@ def resident_entries(home: Path) -> List[Path]:
     entries: List[Path] = []
     for folder, name in RESIDENT_ENTRIES:
         path = home / folder / name
-        if not path.is_file():
+        if not os.path.isfile(path):
             continue
         try:
             real = str(path.resolve())
@@ -403,7 +406,7 @@ def _check_resident_budget(
     Owns stats keys: resident_entries, resident_bytes, resident_lines."""
     findings: List[Dict[str, Any]] = []
     user_agents = resident_entries(home) if scope != "hub" else []
-    hub_agents = (hub / "AGENTS.md") if hub and (hub / "AGENTS.md").is_file() else None
+    hub_agents = (hub / "AGENTS.md") if hub and os.path.isfile(hub / "AGENTS.md") else None
     resident_bytes = sum(file_size(path) for path in user_agents) + (
         file_size(hub_agents) if hub_agents else 0
     )
@@ -850,7 +853,7 @@ def _check_project_layout(
             stats["misplaced_entries"] += len(unknown)
             agents_root = Path(project.get("agents_dir") or "")
             suggested = {
-                entry: suggest_slot(entry, (agents_root / entry).is_dir())
+                entry: suggest_slot(entry, os.path.isdir(agents_root / entry))
                 for entry in unknown
             }
             findings.append(
@@ -1312,11 +1315,11 @@ def _check_tmp_hygiene(projects: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not agents_dir:
             continue
         tmp_root = Path(agents_dir) / "tmp"
-        if not tmp_root.is_dir():
+        if not os.path.isdir(tmp_root):
             continue
         for path in tmp_root.rglob("*"):
             age = age_days(path)
-            if age is not None and age > 14 and path.is_file():
+            if age is not None and age > 14 and os.path.isfile(path):
                 tmp_old.append(str(path))
     if tmp_old:
         findings.append(
@@ -1413,7 +1416,7 @@ def _check_registry_drift(
     home = config.home
     hub = config.hub
     projects = registry.get("projects", [])
-    if hub is not None and not (hub / "hub.yaml").is_file() and not (hub / "AGENTS.md").is_file():
+    if hub is not None and not os.path.isfile(hub / "hub.yaml") and not os.path.isfile(hub / "AGENTS.md"):
         findings.append(
             finding(
                 "hub-manifest-missing",
@@ -1445,7 +1448,7 @@ def _check_registry_drift(
     if hub is not None:
         register_path = hub / "register" / "projects.yaml"
         register_display = resolved_str(str(register_path))
-        if not register_path.is_file() and hub_layout.get("projects") is not None:
+        if not os.path.isfile(register_path) and hub_layout.get("projects") is not None:
             findings.append(
                 finding(
                     "registry-drift",
@@ -1459,7 +1462,7 @@ def _check_registry_drift(
                     {"hub": resolved_str(str(hub))},
                 )
             )
-        if register_path.is_file():
+        if os.path.isfile(register_path):
             register_text = read_text(register_path, limit=1_000_000)
             register_rows = parse_register_rows(register_text)
             hub_root = hub.expanduser().resolve()
@@ -1478,14 +1481,14 @@ def _check_registry_drift(
                 except OSError:
                     continue
                 human_paths.add(key)
-                if not resolved.exists():
+                if not os.path.exists(resolved):
                     dead_rows.append(raw)
                 elif getattr(config, "scope", "machine") == "machine" and key not in machine_paths:
                     unscanned_rows.append(raw)
     stats["registry_rows"] = len(register_rows)
     stats["registry_drift_dead_rows"] = len(dead_rows)
     stats["registry_drift_unscanned_rows"] = len(unscanned_rows)
-    if register_path is not None and register_path.is_file():
+    if register_path is not None and os.path.isfile(register_path):
         format_issues: List[str] = []
         header = parse_yaml_head(register_text)
         if header.get("schema") != REGISTER_SCHEMA:
@@ -1579,13 +1582,13 @@ def _check_registry_drift(
                     {"count": len(unregistered), "examples": unregistered[:10]},
                 )
             )
-    if hub is not None and (hub / "register").is_dir():
+    if hub is not None and os.path.isdir(hub / "register"):
         try:
             register_siblings = sorted((hub / "register").iterdir())
         except OSError:
             register_siblings = []
         for extra in register_siblings:
-            if not extra.is_file() or extra.suffix.lower() not in {".yaml", ".yml"}:
+            if not os.path.isfile(extra) or extra.suffix.lower() not in {".yaml", ".yml"}:
                 continue
             if register_path is not None and extra == register_path:
                 continue

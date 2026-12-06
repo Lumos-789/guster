@@ -172,7 +172,7 @@ CHI = 0.20 SSR + 0.15 RBR + 0.15 PCR + 0.15 ICR
 
 严重 finding 不改写 CHI：它让 `doctor` 以 3 退出（任意 `high` 退出 2），分数仍是上面的加权和。门禁看退出码，CHI 看趋势。
 
-扫描读不了的目录会报一条 `high` 级 `scan-incomplete`，而不是让报告变得更干净：其中的文件在恢复读权限之前不计入任何统计。该发现不进 CHI。
+扫描读不了的目录会报一条 `high` 级 `scan-incomplete`，而不是让报告变得更干净：其中的文件在恢复读权限之前不计入任何统计。该发现不进 CHI。它覆盖发现阶段会看的每一类目录——项目根、`.agents/`、skill 与 tool 目录、zone、hub、凭据目录——Python 3.9 与新版 Python 结论相同；带范围的运行只计该范围内的目录。连自身都无法检查的根、zone 或 hub（父目录不可读）在扫描前就被拒绝，报 `cannot be checked`、exit 1。
 
 某个维度没有证据时记为 `n/a` 并从加权和中剔除，而不是记 1.0：空分母表示「没测」，不是「满分」。某 scope 的所有维度都为空时，CHI 本身为 `n/a`，`score` 标题行也会说明实际测了几个维度——`n/a / 100 (5/7 dims scored)`。指标定义与目标值见
 [`skills/guster/reference/metrics.md`](skills/guster/reference/metrics.md)。

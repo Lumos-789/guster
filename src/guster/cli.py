@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -28,6 +29,7 @@ from .planner import (
 )
 from .policy import run_policy
 from .report import redacted_registry, render_report, render_status
+from .probe import declared_entry
 from .util import (
     json_dumps,
     load_json_strict,
@@ -51,7 +53,8 @@ def state_dir_from(args: argparse.Namespace) -> Path:
 
 
 def load_config(config_path: Path) -> Dict[str, Any]:
-    if not config_path.is_file():
+    # os.path.isfile: Path.is_file() raises under an unreadable state directory on Python 3.9.
+    if not os.path.isfile(config_path):
         return {}
     try:
         local = json.loads(config_path.read_text(encoding="utf-8"))
@@ -63,9 +66,10 @@ def load_config(config_path: Path) -> Dict[str, Any]:
 
 
 def resolve_root(root: Path) -> Path:
-    if not root.exists():
+    info = declared_entry(root, "workspace root")
+    if info is None:
         raise ValueError(f"workspace root does not exist: {root.resolve()}")
-    if not root.is_dir():
+    if not stat.S_ISDIR(info.st_mode):
         raise ValueError(f"workspace root is not a directory: {root.resolve()}")
     return root
 
@@ -110,7 +114,8 @@ def parse_zones(raw: Any, config_path: Path) -> List[Dict[str, str]]:
             raise ValueError(
                 f"Guster config 'zones' entries must be absolute paths: {item!r} in {config_path}"
             )
-        if not zone_path.is_dir():
+        info = declared_entry(zone_path, "configured zone")
+        if info is None or not stat.S_ISDIR(info.st_mode):
             raise ValueError(f"configured zone does not exist: {zone_path.resolve()}")
         zones.append({"path": str(zone_path)})
     return zones
@@ -155,7 +160,7 @@ def build_config(args: argparse.Namespace) -> ScanConfig:
     home = Path.home()
     base_state = Path(args.state_dir).expanduser() if args.state_dir else default_state_dir(home)
     config_path = base_state / "config.json"
-    unconfigured = not config_path.is_file()
+    unconfigured = not os.path.isfile(config_path)
     local = load_config(config_path)
 
     hub: Optional[Path] = None
@@ -174,9 +179,10 @@ def build_config(args: argparse.Namespace) -> ScanConfig:
                 f"Guster config 'hub' must be an absolute path: {raw_hub!r} in {config_path}"
             )
     if hub is not None:
-        if not hub.exists():
+        info = declared_entry(hub, "hub")
+        if info is None:
             raise ValueError(f"hub directory does not exist: {hub.resolve()}")
-        if not hub.is_dir():
+        if not stat.S_ISDIR(info.st_mode):
             raise ValueError(f"hub is not a directory: {hub.resolve()}")
 
     explicit_roots = cli_roots(args.root)
@@ -337,7 +343,7 @@ def append_metric(config: ScanConfig, metric_result: Dict[str, Any]) -> None:
 def last_metric(config: ScanConfig) -> Optional[Dict[str, Any]]:
     """Newest persisted snapshot; `status` reports this instead of mixing a stale scan with fresh policy."""
     path = config.state_dir / "metrics.jsonl"
-    if not path.is_file():
+    if not os.path.isfile(path):
         return None
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if not lines:
@@ -477,7 +483,7 @@ def metrics_reference_line(config: ScanConfig) -> str:
     if config.plugin_root is None:
         return "Definitions & targets: see the guster skill reference (metrics.md)"
     reference = config.plugin_root / "skills" / "guster" / "reference" / "metrics.md"
-    if reference.is_file():
+    if os.path.isfile(reference):
         return f"Definitions & targets: {reference}"
     return "Definitions & targets: see the guster skill reference (metrics.md)"
 
@@ -526,7 +532,7 @@ def cmd_score(args: argparse.Namespace) -> int:
         print(f"metrics:  {config.state_dir / 'metrics.jsonl'}")
         print(metrics_reference_line(config))
     if args.trend and not args.json:
-        if (config.state_dir / "metrics.jsonl").is_file():
+        if os.path.isfile(config.state_dir / "metrics.jsonl"):
             print("")
             print("Recent trend:")
             for item in trend_snapshots(config):
@@ -542,7 +548,7 @@ def trend_snapshots(config: ScanConfig) -> List[Dict[str, Any]]:
     """The newest ten persisted snapshots; a corrupt line is left out, as the
     text trend has always done."""
     path = config.state_dir / "metrics.jsonl"
-    if not path.is_file():
+    if not os.path.isfile(path):
         return []
     snapshots: List[Dict[str, Any]] = []
     for line in path.read_text(encoding="utf-8").splitlines()[-10:]:
@@ -570,7 +576,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     elif not args.quiet:
         print(render_report(registry, policy_result, result["metrics"]))
         path = config.state_dir / "metrics.jsonl"
-        if path.is_file():
+        if os.path.isfile(path):
             lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()][-10:]
             if lines:
                 print("")
@@ -886,7 +892,8 @@ def cmd_zones(args: argparse.Namespace) -> int:
         raise ValueError(f"Guster config 'zones' must be a list: {config_path}")
 
     if action == "add":
-        if not zone_path.is_dir():
+        info = declared_entry(zone_path, "zone directory")
+        if info is None or not stat.S_ISDIR(info.st_mode):
             raise ValueError(f"zone directory does not exist: {zone_path.resolve()}")
         for item in raw_zones:
             if isinstance(item, dict) and str(item.get("path", "")).strip():

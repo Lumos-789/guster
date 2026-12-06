@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -111,7 +112,7 @@ def load_governance_docs(hub: Optional[Path]) -> Optional[List[str]]:
     if hub is None:
         return None
     manifest = Path(hub) / "hub.yaml"
-    if not manifest.is_file():
+    if not os.path.isfile(manifest):
         return None
     docs: List[str] = []
     in_block = False
@@ -141,7 +142,7 @@ def load_waivers(hub: Optional[Path]) -> List[Dict[str, str]]:
     if hub is None:
         return []
     manifest = Path(hub) / "hub.yaml"
-    if not manifest.is_file():
+    if not os.path.isfile(manifest):
         return []
     waivers: List[Dict[str, str]] = []
     current: Optional[Dict[str, str]] = None
