@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.9.8 — 2026-12-06
+
+- **Unreadable directories are reported, not skipped.** A directory the scan
+  could not read only incremented a counter: the report came out cleaner and
+  `doctor` stayed at exit 0, and on Python 3.9 the run stopped with
+  `Permission denied`. Every unreadable directory is now one `high`
+  `scan-incomplete` finding that names the directory and the reason, and
+  `doctor`/`check` exit 2 until read access is restored. The finding sits
+  outside CHI, and a scoped run counts the directories inside its scope only.
+  Two existence probes that raised on Python 3.9 when an index pointed into an
+  unreadable directory now answer "not found" there, as they already did on
+  newer Pythons.
+- **The ZCode payload ships `package.json`.** The plugin self-check compares
+  the Codex, ZCode and package manifests. The ZCode marketplace payload is
+  copied from the npm `files` list, which did not name `package.json`, so a
+  marketplace install always reported two `high` `host-manifest-drift`
+  findings. An installed 0.9.7 copy clears once its payload is rebuilt from
+  this version.
+- **Credentials in repositories the scan does not list as projects.** "Is
+  this file tracked" is answered by the repository that encloses the file,
+  found by walking up from it. A committed `.env` inside a tool repository in
+  a zone or in the hub's `tools/` section, or inside a nested repository under
+  a project that is itself a git root, was read as untracked and never raised
+  `secret-in-git`. The lookup also no longer tries every scanned project for
+  each credential file.
+- **`type` given as a list no longer crashes.** A knowledge/v1 file with
+  `type: [howto]` made `doctor`, `check` and `score` fail with a `TypeError`
+  and an empty `--json` output. It is a `knowledge-format` finding that names
+  the file.
+- **`--scope hub` sees the sections declared outside the hub.** A section
+  declared with an absolute or `~/` path was scanned and then dropped by the
+  hub-scope filter, so `doctor --scope hub` reported a clean hub while the
+  machine run reported the findings about the same files. Hub scope is now the
+  hub directory plus its external sections.
+- **`init --root` completes a config that has no roots yet.** `hub init`,
+  `hub attach` and `zones add` write a `config.json` that carries only their
+  own key, and `init --root` refused it as invalid, so those commands could
+  only come after `init`. The config is completed with the given or the
+  conventional roots and its other keys are kept. A corrupt config, a
+  non-object, a bad `roots` entry or a bad `hub` entry is still refused.
+- **Front-matter keys named like credentials are dropped at the source.** A
+  scanned document's front-matter was stored whole in `registry.json`, printed
+  by `scan --json` and, apart from five exact key names, exported. A key whose
+  name contains password/passwd/pwd, token, secret, api/access/private key,
+  authorization, credential or bearer (case and separators ignored) is
+  removed before the record is written; other metadata and the fields derived
+  from the header are unchanged.
+- Docs: the quick start passes `--root <dir>` and says when it can be left
+  out; the `roots` bullet describes the rootless-config completion; the health
+  model names `scan-incomplete`; the Lite Hub section says hub scope includes
+  external sections; the safety section mentions the front-matter filter.
+- Verified on Python 3.9.6 and 3.14 (315 tests each), plus the two node tests.
+
 ## 0.9.7 — 2026-11-26
 
 - **Hub sections stop at nested repositories.** The hub walk over the project

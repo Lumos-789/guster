@@ -141,7 +141,7 @@ guster hub init --path <hub> --knowledge notes --projects work --tools scripts -
 
 `hub.yaml` schema 2 下布局是声明式的：`knowledge` 与 `projects` 必须在 `paths` 下显式声明——缺一个直接 fail-loud——其余节（如 `tools`）可选。相对声明必须留在 Hub 内；任何节都可以改声明为外部路径（绝对路径或 `~/`）。声明记录在 `hub.yaml` 的 `paths` 下，之后也可以修改。
 
-扫描按目录是否存在走，不是开关：`hub.yaml` 没有 `profile` 概念（旧版残留的键会被忽略，未知的 manifest 顶层键同样忽略）。knowledge 子区是动态发现的，不写死枚举——knowledge 根下任意一层目录（`general/`、`projects/`、`machines/`……）都会被扫描并做索引检查。Hub 只要有配置的项目状态根、`register/`、`handoff/`、`reports/`、`output/`、`.agents/plans/` 和 `strategy.md`，就会被扫到；其余 Hub 目录不扫。检出在 Hub 分区里的仓库算项目、不算 Hub 内容：遍历到它的 git 根即止，要审计它就把其上级目录加为扫描根（`guster init --root <dir>`）。`out/`、`.manual-site/`、`.playwright-mcp/`、`.codegraph/` 等生成物或运行态不作为知识源。`--scope hub` 只算 Hub；本地 wiki 和机器级凭据归机器范围。
+扫描按目录是否存在走，不是开关：`hub.yaml` 没有 `profile` 概念（旧版残留的键会被忽略，未知的 manifest 顶层键同样忽略）。knowledge 子区是动态发现的，不写死枚举——knowledge 根下任意一层目录（`general/`、`projects/`、`machines/`……）都会被扫描并做索引检查。Hub 只要有配置的项目状态根、`register/`、`handoff/`、`reports/`、`output/`、`.agents/plans/` 和 `strategy.md`，就会被扫到；其余 Hub 目录不扫。检出在 Hub 分区里的仓库算项目、不算 Hub 内容：遍历到它的 git 根即止，要审计它就把其上级目录加为扫描根（`guster init --root <dir>`）。`out/`、`.manual-site/`、`.playwright-mcp/`、`.codegraph/` 等生成物或运行态不作为知识源。`--scope hub` 覆盖 Hub 目录及声明在 Hub 之外的各分区；本地 wiki 和机器级凭据归机器范围。
 
 ## 健康模型
 
@@ -168,6 +168,8 @@ CHI = 0.20 SSR + 0.15 RBR + 0.15 PCR + 0.15 ICR
   token 形状 —— 那是发布闸的职责；SIR 只声称它确实看过的东西。
 
 严重 finding 不改写 CHI：它让 `doctor` 以 3 退出（任意 `high` 退出 2），分数仍是上面的加权和。门禁看退出码，CHI 看趋势。
+
+扫描读不了的目录会报一条 `high` 级 `scan-incomplete`，而不是让报告变得更干净：其中的文件在恢复读权限之前不计入任何统计。该发现不进 CHI。
 
 某个维度没有证据时记为 `n/a` 并从加权和中剔除，而不是记 1.0：空分母表示「没测」，不是「满分」。某 scope 的所有维度都为空时，CHI 本身为 `n/a`，`score` 标题行也会说明实际测了几个维度——`n/a / 100 (5/7 dims scored)`。指标定义与目标值见
 [`skills/guster/reference/metrics.md`](skills/guster/reference/metrics.md)。
@@ -236,7 +238,7 @@ Guster 读取 `~/.agents/credentials/registry.md`，并对照它检查发现的�
 
 - 默认不写工作区：只有 `apply --yes`、`init --yes`（含追加 root 时的配置写入）、`hub init --yes`、`hub attach` 和 `zones add`/`zones remove` 会自行改动工作区文件或 Guster 配置；`export` 总会写一个报告文件——默认 `<state-dir>/context-health.md`，或 `--out` 指定的路径；`--format json` 只写 `.json` 报告（不再同时写 Markdown）。
 - Guster 会在状态目录（`~/.agents/guster/` 或 `scoped/<hash>/`）维护五个文件：`config.json`（roots/zones/hub，由 `init`、`hub init`/`attach` 和 `zones` 写入）、所有扫描类命令都会重写的 `registry.json`（`status` 在没有 registry 时也会写）、`doctor` 的 `findings.json`、`score` 的 `metrics.jsonl`，以及串行化并发运行的临时 `.lock`。`--no-write` 只对 `scan`、`doctor`、`score`、`check` 关闭本命令的状态写入。（`plans/` 与 `backups/` 是目录，不算文件。）
-- 永不持久化或输出凭据值；扫描只保留路径和脱敏形态。
+- 永不持久化或输出凭据值；扫描只保留路径和脱敏形态，被扫文档的 front-matter 里键名像凭据的键在入库前丢弃。
 - 不自动 `git add` / `commit` / `push` / 部署。
 - 不拥有、也无权变更其 tracked 文件的仓库——共享仓或雇主仓通常是——不是普通迁移目标。
 - plan 写 `~/.agents/guster/plans/`。`apply` 改动前把每个被触碰路径复制到 `~/.agents/guster/backups/<plan-id>/`，操作失败自动回滚；若回滚本身也失败，报错会点名该备份目录，手工把改动前副本拷回即完成恢复。plan 备份目录只保留最近 10 个。

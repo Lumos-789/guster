@@ -151,7 +151,7 @@ guster hub init --path <hub> --knowledge notes --projects work --tools scripts -
 
 Under `hub.yaml` schema 2 the layout is declarative: `knowledge` and `projects` must be declared under `paths` — a missing declaration fails loud — while every other section (such as `tools`) is optional. Relative declarations stay inside the Hub; any section may instead be declared external (absolute or `~/`). Declarations are recorded in `hub.yaml` under `paths` and can be changed later.
 
-Scanning follows the directories that exist, not a mode: there is no `profile` concept in `hub.yaml` (a leftover key from an older version is ignored, as are unknown top-level manifest keys). Knowledge subzones are discovered, not enumerated — every first-level directory under the knowledge root (`general/`, `projects/`, `machines/`, ...) is scanned and index-checked. A hub is also scanned across the configured project state root, `register/`, `handoff/`, `reports/`, `output/`, `.agents/plans/` and `strategy.md` whenever those exist; other hub directories are not scanned. A repository checked out inside a hub section is a project, not hub content: the walk stops at its git root, so audit it by adding its parent directory as a root (`guster init --root <dir>`). Generated or runtime areas such as `out/`, `.manual-site/`, `.playwright-mcp/` and `.codegraph/` are not treated as knowledge sources. `--scope hub` is Hub-only; local wiki and machine-level secrets belong to the machine scope.
+Scanning follows the directories that exist, not a mode: there is no `profile` concept in `hub.yaml` (a leftover key from an older version is ignored, as are unknown top-level manifest keys). Knowledge subzones are discovered, not enumerated — every first-level directory under the knowledge root (`general/`, `projects/`, `machines/`, ...) is scanned and index-checked. A hub is also scanned across the configured project state root, `register/`, `handoff/`, `reports/`, `output/`, `.agents/plans/` and `strategy.md` whenever those exist; other hub directories are not scanned. A repository checked out inside a hub section is a project, not hub content: the walk stops at its git root, so audit it by adding its parent directory as a root (`guster init --root <dir>`). Generated or runtime areas such as `out/`, `.manual-site/`, `.playwright-mcp/` and `.codegraph/` are not treated as knowledge sources. `--scope hub` covers the hub directory and every section declared outside it; local wiki and machine-level secrets belong to the machine scope.
 
 ## Health model
 
@@ -188,6 +188,10 @@ CHI = 0.20 SSR + 0.15 RBR + 0.15 PCR + 0.15 ICR
 Critical findings do not rescale CHI: they make `doctor` exit 3 (any `high`
 finding exits 2), and the score stays the weighted sum above. Treat the exit code
 as the gate and CHI as the trend.
+
+A directory the scan could not read is a `high` `scan-incomplete` finding
+instead of a quieter report: whatever lives in it is missing from every count
+until read access is restored. The finding sits outside CHI.
 
 A dimension with no evidence is reported as `n/a` and dropped from the weighted
 sum instead of scoring 1.0: an empty denominator means "not measured", not
@@ -304,7 +308,7 @@ required, `keys`/`used_by`/`status` are optional):
 
 - Read-only on your workspace by default. `apply --yes`, `init --yes` (including the config write that adds a root), `hub init --yes`, `hub attach` and `zones add`/`zones remove` are the only commands that change workspace files or Guster config on their own; `export` always writes one report file — `<state-dir>/context-health.md` by default, or the path you name with `--out`. `--format json` writes only the `.json` report (no Markdown).
 - Guster keeps five files under its state directory (`~/.agents/guster/`, or `scoped/<hash>/`): `config.json` (roots/zones/hub, written by `init`, `hub init`/`attach` and `zones`), `registry.json`, which every scanning command rewrites (`status` included, when no registry exists yet), `findings.json` from `doctor`, `metrics.jsonl` from `score`, and the transient `.lock` that serializes concurrent runs. `--no-write` suppresses the state writes of `scan`, `doctor`, `score` and `check` only. (`plans/` and `backups/` are directories, not files.)
-- Credential values are never persisted or printed; scans keep only paths and redacted shapes.
+- Credential values are never persisted or printed; scans keep only paths and redacted shapes, and a scanned document's front-matter drops keys named like credentials.
 - No automatic `git add`, `commit`, `push` or deploy.
 - Tracked files you do not own or have no authority over — a shared or employer repository usually qualifies — are not ordinary migration targets.
 - Plans are written to `~/.agents/guster/plans/`. `apply` copies every touched path under `~/.agents/guster/backups/<plan-id>/` before changing it, and rolls back automatically when an operation fails; if the rollback itself fails, the error names that backup directory and you restore by copying the pre-change copies back. Only the newest 10 plan backup directories are kept.
