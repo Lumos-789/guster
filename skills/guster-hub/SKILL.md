@@ -7,6 +7,14 @@ description: Create, attach or validate a lightweight Guster Hub data plane for 
 
 The Hub is the data plane: a plain repository for durable knowledge and project state. The Guster plugin is the control plane and reads this repository; it does not replace it.
 
+## Invocation
+
+The commands below run `guster`, the CLI of the `guster` plugin. It ships as
+`bin/guster` at the plugin root, two levels above this file:
+`../../bin/guster` from this SKILL.md. When `guster` is not on the `PATH`,
+call it by its full path — `<plugin dir>/bin/guster` — with the arguments
+exactly as written.
+
 ## Lite hub
 
 The lite Hub intentionally ships only:

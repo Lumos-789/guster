@@ -10,6 +10,13 @@ instruction files, skills, tools, knowledge, state, evidence and credential
 references; diagnoses drift; scores health; plans reviewable migrations. The
 optional Guster Hub is the data plane (`guster-hub` skill, `guster hub init`).
 
+## Invocation
+
+The commands below run `guster`, this plugin's CLI. It ships as `bin/guster` at
+the plugin root, two levels above this file: `../../bin/guster` from this
+SKILL.md. When `guster` is not on the `PATH`, call it by its full path —
+`<plugin dir>/bin/guster` — with the arguments exactly as written.
+
 ## When to use
 
 - Inspect or reorganize machine agent context; place a file, skill, tool, register row, note or credential reference.

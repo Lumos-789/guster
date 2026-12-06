@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { apply, inject, name } from "../index.js";
 
@@ -125,4 +126,18 @@ test("manifest versions stay in sync", () => {
   assert.equal(manifest.skills, "skills");
   assert.equal(manifest.version, packageJson.version);
   assert.equal(codex.version, packageJson.version);
+});
+
+test("both skills tell the agent where the CLI lives", () => {
+  for (const skillName of ["guster", "guster-hub"]) {
+    const skillUrl = new URL(`../skills/${skillName}/SKILL.md`, import.meta.url);
+    const source = readFileSync(skillUrl, "utf8");
+    // the body is what the host hands the agent as skill content
+    const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+    assert.match(body, /`\.\.\/\.\.\/bin\/guster`/, `${skillName} names the launcher relative to its SKILL.md`);
+    assert.match(body, /<plugin dir>\/bin\/guster/, `${skillName} names the launcher by plugin directory`);
+    // the documented path is the real one: ../../bin/guster from the skill folder
+    const launcher = fileURLToPath(new URL("../../bin/guster", skillUrl));
+    assert.ok(existsSync(launcher), launcher);
+  }
 });
