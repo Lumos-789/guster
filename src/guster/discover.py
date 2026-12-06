@@ -109,10 +109,24 @@ def scope_roots(config: ScanConfig) -> Optional[List[Path]]:
     counts a document it can no longer raise a finding about.
     """
     if config.scope == "hub":
-        return [config.hub.expanduser().resolve()] if config.hub else []
+        return hub_scope_roots(config.hub)
     if config.scope in {"project", "group"}:
         return [root.expanduser().resolve() for root in config.roots]
     return None
+
+
+def hub_scope_roots(hub: Optional[Path]) -> List[Path]:
+    """The hub directory plus every declared section that lives outside it: an
+    external section is scanned like any other, so it is in scope like any other."""
+    if not hub:
+        return []
+    root = hub.expanduser().resolve()
+    outside = [
+        section
+        for section in resolve_hub_layout(hub).values()
+        if section != root and root not in section.parents
+    ]
+    return [root] + outside
 
 
 def in_scope_path(value: str, roots: Sequence[Path]) -> bool:
@@ -308,9 +322,7 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
     inline_bearers = scan_inline_bearers(home) if scope != "hub" else []
     governance_docs = find_governance_docs(home, hub)
     if governance_docs is not None and scope == "hub" and hub:
-        governance_docs = [
-            item for item in governance_docs if is_under(Path(item), hub)
-        ]
+        governance_docs = [item for item in governance_docs if in_scope_path(item, scoped or [])]
     manifests = scan_plugin_manifests(config.plugin_root) if scope != "hub" else {}
 
     registry: Dict[str, Any] = {

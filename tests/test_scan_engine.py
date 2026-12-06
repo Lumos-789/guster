@@ -367,5 +367,62 @@ class PluginManifestTests(ScanEngineSandbox):
         self.assertIsNone(disagree[0]["evidence"]["versions"]["codex"])
 
 
+class ExternalHubSectionScopeTests(ScanEngineSandbox):
+    """A hub section declared outside the hub directory is still hub scope:
+    `--scope hub` must keep the artifacts it scans there and the findings
+    about them, instead of dropping everything and reporting a clean hub."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.hub = self.tmp / "hub"
+        init_hub(self.hub, self.state, yes=True, dry_run=False)
+        self.notes = self.home / "ext-notes"
+        self.project_states = self.home / "ext-projects"
+        write(self.notes / "README.md", "# Knowledge Index\n\nSee [`./missing.md`](./missing.md).\n")
+        write(self.notes / "general" / "note.md", "# Note\n")
+        write(self.notes / "general" / "other.md", "# Other\n")
+        write(self.project_states / "p.md", "# Project P\n\n**最后更新**: 2020-01-01\n")
+        manifest = self.hub / "hub.yaml"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8")
+            .replace("  knowledge: knowledge", f"  knowledge: {self.notes}")
+            .replace("  projects: projects", f"  projects: {self.project_states}"),
+            encoding="utf-8",
+        )
+
+    def hub_argv(self, command):
+        return [command, "--json", "--scope", "hub", "--hub", str(self.hub), "--state-dir", str(self.state)]
+
+    def test_hub_scope_keeps_external_knowledge_artifacts_and_findings(self) -> None:
+        code, out, err = self.run_cli(self.hub_argv("scan"))
+        self.assertEqual(code, 0, err)
+        artifact_paths = {item["path"] for item in json.loads(out)["artifacts"]}
+        for name in ("README.md", "general/note.md", "general/other.md"):
+            self.assertIn(str((self.notes / name).resolve()), artifact_paths)
+
+        code, out, err = self.run_cli(self.hub_argv("doctor"))
+        self.assertEqual(code, 2, err)
+        result = json.loads(out)
+        rules = {item["rule"] for item in result["findings"]}
+        self.assertIn("orphan-knowledge", rules)
+        self.assertIn("broken-pointer", rules)
+        self.assertEqual(result["stats"]["knowledge_total"], 2)
+        for item in result["findings"]:
+            if item["rule"] in {"orphan-knowledge", "broken-pointer"}:
+                self.assertTrue(item["path"].startswith(str(self.notes.resolve())), item["path"])
+
+    def test_hub_scope_reports_stale_state_under_an_external_projects_root(self) -> None:
+        code, out, err = self.run_cli(self.hub_argv("doctor"))
+        self.assertEqual(code, 2, err)
+        result = json.loads(out)
+        stale = [
+            item
+            for item in result["findings"]
+            if item["rule"] == "stale-state" and "older than" in item["title"]
+        ]
+        self.assertEqual([item["path"] for item in stale], [str((self.project_states / "p.md").resolve())])
+        self.assertEqual(result["stats"]["state_docs_total"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
