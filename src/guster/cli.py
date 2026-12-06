@@ -248,13 +248,17 @@ def do_scan(
     config: ScanConfig, write: bool = True
 ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[str]]:
     """Scan fresh; the second value is the pre-overwrite registry handed to
-    run_policy as the drift baseline, the third why it could not be read."""
+    run_policy as the drift baseline, the third why it could not be read.
+    A run that writes nothing (`--no-write`) creates no state directory and
+    takes no lock: it only reads the baseline, absent when nothing is stored."""
+    if not write:
+        previous, baseline_error = load_previous_registry(config)
+        return scan(config), previous, baseline_error
     ensure_state(config)
     with state_lock(config.state_dir):
         previous, baseline_error = load_previous_registry(config)
         registry = scan(config)
-        if write:
-            save_json(config.state_dir / "registry.json", registry)
+        save_json(config.state_dir / "registry.json", registry)
     return registry, previous, baseline_error
 
 

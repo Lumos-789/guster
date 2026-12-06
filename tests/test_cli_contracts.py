@@ -189,18 +189,52 @@ class ExitCodeContracts(ContractTestCase):
     def test_check_no_write_leaves_no_state_files_and_default_still_writes(self) -> None:
         project = self._git_project("clean", leaky=False)
         state = self.fx.tmp / "nw-state"
-        code, _, err = self.run_cli(
-            ["check", "--no-write", "--root", str(project), "--scope", "project", "--state-dir", str(state)]
-        )
-        self.assertEqual(code, 0, err)
-        for name in ("registry.json", "findings.json", "metrics.jsonl"):
-            self.assertFalse((state / name).exists(), name)
-        code, _, err = self.run_cli(
-            ["check", "--root", str(project), "--scope", "project", "--state-dir", str(state)]
-        )
+        write(state / "config.json", json.dumps({"version": 1}))
+        scoped = ["--root", str(project), "--scope", "project", "--state-dir", str(state)]
+        for command in ("scan", "doctor", "score", "check"):
+            with self.subTest(command=command):
+                code, _, err = self.run_cli([command, "--no-write", *scoped])
+                self.assertEqual(code, 0, err)
+                # neither the lock file nor plans/ and backups/ appear: nothing is written
+                self.assertEqual(sorted(item.name for item in state.iterdir()), ["config.json"])
+        code, _, err = self.run_cli(["check", *scoped])
         self.assertEqual(code, 0, err)
         for name in ("registry.json", "findings.json", "metrics.jsonl"):
             self.assertTrue((state / name).is_file(), name)
+        self.assertTrue({"plans", "backups", ".lock"} <= {item.name for item in state.iterdir()})
+
+    def test_no_write_completes_where_it_cannot_create_state(self) -> None:
+        project = self._git_project("frozen", leaky=False)
+        commands = ("scan", "doctor", "score", "check")
+        # a HOME it may not write to: the default state directory cannot be created at all
+        home = self.fx.tmp / "frozen-home"
+        home.mkdir()
+        os.chmod(home, 0o500)
+        try:
+            for command in commands:
+                with self.subTest(place="read-only HOME", command=command):
+                    out, err = io.StringIO(), io.StringIO()
+                    with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                            code = cli.main([command, "--no-write", "--root", str(project), "--scope", "project"])
+                    self.assertEqual(code, 0, err.getvalue())
+            self.assertEqual(list(home.iterdir()), [])
+        finally:
+            os.chmod(home, 0o755)
+        # a configured state directory it may not write to either
+        state = self.fx.tmp / "frozen-state"
+        write(state / "config.json", json.dumps({"version": 1}))
+        os.chmod(state, 0o500)
+        try:
+            for command in commands:
+                with self.subTest(place="read-only state directory", command=command):
+                    code, _, err = self.run_cli(
+                        [command, "--no-write", "--root", str(project), "--scope", "project", "--state-dir", str(state)]
+                    )
+                    self.assertEqual(code, 0, err)
+            self.assertEqual([item.name for item in state.iterdir()], ["config.json"])
+        finally:
+            os.chmod(state, 0o755)
 
     def test_score_fail_under_not_computable_exits_2(self) -> None:
         hub = self.fx.tmp / "empty-hub"
