@@ -120,10 +120,10 @@
   access for the repository. Each project record now carries `git_error` (why
   `git ls-files` failed, `null` when it answered) and the finding names the
   cause per query: git not on the `PATH`, a timeout with its seconds, or the
-  exit status with git's first error line. It claims only what is missing —
-  tracked state where `git ls-files` failed, commit dates alone where only
-  `git log` did, in which case SIR is unaffected — and suggests installing git
-  when that is the cause. `git log` output is decoded with replacement instead
+  exit status with the first line of git's error output. It claims only what is
+  missing — tracked state where `git ls-files` failed, commit dates alone
+  where only `git log` did, in which case SIR is unaffected — and suggests
+  installing git when that is the cause. `git log` output is decoded with replacement instead
   of strictly, so a path that is not valid UTF-8 (with `core.quotePath` off)
   no longer stops `doctor`, `check` and `score` with a codec error. The rule
   name, the severity, the exit codes and both timeouts are unchanged.
