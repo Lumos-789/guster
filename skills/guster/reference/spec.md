@@ -57,8 +57,8 @@ path. Conventions that keep the three-way diff (machine table `registry.json`
   a register that parses zero rows while column-0 `id:`/`name:` keys betray a
   flat single-project map, and so does one that parses zero rows while list
   items sit more than two spaces in or open with a key other than `id`. The
-  header `updated:` date is not part of that
-  check — strict `guster hub validate` reports it instead, doctor does not.
+  header `updated:` date is not part of that check — strict `guster hub
+  validate` reports it instead, doctor does not.
 - Unknown row keys and `spec` subkeys (owner, repo, priority, tags, ...) are
   ignored and never validated; the vocabulary only grows — semantics change
   only on a spec_version bump.
