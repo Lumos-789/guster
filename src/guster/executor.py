@@ -384,6 +384,14 @@ def rollback(undo: List[Tuple[str, Dict[str, Any]]]) -> List[str]:
     return residual
 
 
+def _no_roots_error(home: Path) -> ValueError:
+    return ValueError(
+        f"no workspace roots detected under {home} "
+        "(looked for ~/Projects, ~/code, ~/dev, ~/src); "
+        "pass --root <path> to declare where your projects live"
+    )
+
+
 def init_home(
     state_dir: Path,
     yes: bool = False,
@@ -393,7 +401,9 @@ def init_home(
 ) -> Dict[str, Any]:
     """First run writes the config with the detected or given roots. On an
     already-initialized machine `roots` are added to the configured ones, so
-    `init --root` is never a success-shaped no-op; a broken config still refuses."""
+    `init --root` is never a success-shaped no-op; a broken config still refuses.
+    A valid config that carries no `roots` yet (written by `hub init`,
+    `hub attach` or `zones add`) is completed the same way, keeping its keys."""
     operations = [
         {"kind": "mkdir", "path": str(state_dir)},
         {"kind": "mkdir", "path": str(state_dir / "plans")},
@@ -401,16 +411,12 @@ def init_home(
     ]
     config_path = state_dir / "config.json"
     added: List[Path] = []
+    resolved_home = (home or Path.home()).expanduser().resolve()
     if not config_path.exists():
-        resolved_home = (home or Path.home()).expanduser().resolve()
         if roots is None:
             roots = default_roots(resolved_home)
         if not roots:
-            raise ValueError(
-                f"no workspace roots detected under {resolved_home} "
-                "(looked for ~/Projects, ~/code, ~/dev, ~/src); "
-                "pass --root <path> to declare where your projects live"
-            )
+            raise _no_roots_error(resolved_home)
         config: Dict[str, Any] = {
             "version": 1,
             "roots": [str(root) for root in roots],
@@ -436,9 +442,7 @@ def init_home(
         reason = error
         if reason is None and not isinstance(data, dict):
             reason = f"config must be a JSON object, got {type(data).__name__}"
-        if reason is None and "roots" not in data:
-            reason = "config declares no 'roots'"
-        if reason is None:
+        if reason is None and "roots" in data:
             try:
                 _config_roots(data["roots"], config_path)
             except ValueError as exc:
@@ -448,13 +452,18 @@ def init_home(
                 f"config exists but invalid ({reason}); fix or remove {config_path} "
                 "then re-run `guster init --root <path>`"
             )
-        known = {str(Path(item).expanduser().resolve()) for item in data["roots"]}
+        existing = list(data["roots"]) if "roots" in data else []
+        if not existing and roots is None:
+            roots = default_roots(resolved_home)
+        if not existing and not roots:
+            raise _no_roots_error(resolved_home)
+        known = {str(Path(item).expanduser().resolve()) for item in existing}
         added = [root for root in (roots or []) if str(root.resolve()) not in known]
         if added:
             # Other keys (scan_max_depth, hub, zones) and the spelling of the
             # existing roots survive the merge.
             merged = dict(data)
-            merged["roots"] = list(data["roots"]) + [str(root) for root in added]
+            merged["roots"] = existing + [str(root) for root in added]
             operations.append(
                 {
                     "kind": "write",

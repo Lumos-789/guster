@@ -471,5 +471,146 @@ class PreviousRegistryContracts(ContractTestCase):
         )
 
 
+class InitCompletesARootlessConfigContracts(ContractTestCase):
+    """`hub init`, `hub attach` and `zones add` each write a config.json that
+    carries only their own key. `init --root` completes such a config instead
+    of refusing it, so starting with those commands is not a dead end."""
+
+    def config_at(self, state: Path) -> dict:
+        return json.loads((state / "config.json").read_text(encoding="utf-8"))
+
+    def assert_completes(self, state: Path, expected_key: str, expected_value) -> None:
+        workspace = self.fx.workspace
+        before = (state / "config.json").read_bytes()
+        code, out, err = self.run_cli(["init", "--root", str(workspace), "--state-dir", str(state)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("would add roots", out)
+        self.assertEqual((state / "config.json").read_bytes(), before)
+
+        code, _, err = self.run_cli(
+            ["init", "--root", str(workspace), "--yes", "--state-dir", str(state)]
+        )
+        self.assertEqual(code, 0, err)
+        config = self.config_at(state)
+        self.assertEqual(config["roots"], [str(workspace)])
+        self.assertEqual(config[expected_key], expected_value)
+        code, _, err = self.run_cli(["scan", "--state-dir", str(state)])
+        self.assertEqual(code, 0, err)
+
+        code, out, err = self.run_cli(
+            ["init", "--root", str(workspace), "--yes", "--state-dir", str(state)]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("already configured", out)
+        self.assertEqual(self.config_at(state), config)
+
+    def test_hub_init_then_init_root_then_scan(self) -> None:
+        hub = self.fx.tmp / "first-hub"
+        state = self.fx.tmp / "first-hub-state"
+        code, _, err = self.run_cli(
+            ["hub", "init", "--path", str(hub), "--yes", "--state-dir", str(state)]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.config_at(state), {"version": 1, "hub": str(hub.resolve())})
+        code, _, err = self.run_cli(["scan", "--state-dir", str(state)])
+        self.assertEqual(code, 1)
+        self.assertIn("guster init --root", err)
+        self.assert_completes(state, "hub", str(hub.resolve()))
+
+    def test_hub_attach_then_init_root_then_scan(self) -> None:
+        hub = self.fx.tmp / "attached-hub"
+        init_hub(hub, self.fx.tmp / "scaffold-state", yes=True, dry_run=False)
+        state = self.fx.tmp / "attach-state"
+        code, _, err = self.run_cli(
+            ["hub", "attach", "--path", str(hub), "--state-dir", str(state)]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.config_at(state), {"version": 1, "hub": str(hub.resolve())})
+        self.assert_completes(state, "hub", str(hub.resolve()))
+
+    def test_zones_add_then_init_root_then_scan(self) -> None:
+        zone = self.fx.tmp / "tools-zone"
+        zone.mkdir()
+        state = self.fx.tmp / "zone-state"
+        code, _, err = self.run_cli(["zones", "add", str(zone), "--state-dir", str(state)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.config_at(state), {"version": 1, "zones": [{"path": str(zone)}]})
+        self.assert_completes(state, "zones", [{"path": str(zone)}])
+
+    def test_a_rootless_config_without_any_root_candidate_still_fails_loud(self) -> None:
+        state = self.fx.tmp / "bare-state"
+        state.mkdir()
+        write(state / "config.json", json.dumps({"version": 1, "hub": str(self.fx.hub)}))
+        before = (state / "config.json").read_bytes()
+        code, _, err = self.run_cli(["init", "--yes", "--state-dir", str(state)])
+        self.assertEqual(code, 1)
+        self.assertIn("no workspace roots detected", err)
+        self.assertIn("--root", err)
+        self.assertEqual((state / "config.json").read_bytes(), before)
+
+    def test_a_rootless_config_takes_the_conventional_roots_when_one_exists(self) -> None:
+        code_home = self.fx.home / "code"
+        code_home.mkdir()
+        state = self.fx.tmp / "conventional-state"
+        state.mkdir()
+        write(state / "config.json", json.dumps({"version": 1, "hub": str(self.fx.hub)}))
+        code, out, err = self.run_cli(["init", "--yes", "--state-dir", str(state)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            self.config_at(state),
+            {"version": 1, "hub": str(self.fx.hub), "roots": [str(code_home.resolve())]},
+        )
+
+    def test_a_corrupt_or_non_object_config_is_still_refused(self) -> None:
+        cases = (
+            ("{broken", "config exists but invalid"),
+            ("[]", "config exists but invalid"),
+            (json.dumps({"version": 1, "roots": str(self.fx.workspace)}), "config exists but invalid"),
+        )
+        for index, (payload, expected) in enumerate(cases):
+            with self.subTest(payload=payload):
+                state = self.fx.tmp / f"refused-state-{index}"
+                state.mkdir()
+                write(state / "config.json", payload)
+                code, _, err = self.run_cli(
+                    ["init", "--root", str(self.fx.workspace), "--yes", "--state-dir", str(state)]
+                )
+                self.assertEqual(code, 1)
+                self.assertIn(expected, err)
+                self.assertEqual((state / "config.json").read_text(encoding="utf-8"), payload)
+
+    def test_a_rootless_config_with_a_broken_hub_key_is_still_refused(self) -> None:
+        state = self.fx.tmp / "broken-hub-state"
+        state.mkdir()
+        payload = json.dumps({"version": 1, "hub": "/nowhere"})
+        write(state / "config.json", payload)
+        code, _, err = self.run_cli(
+            ["init", "--root", str(self.fx.workspace), "--yes", "--state-dir", str(state)]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("hub path from config is not a directory", err)
+        self.assertEqual((state / "config.json").read_text(encoding="utf-8"), payload)
+
+
+class QuickStartContracts(ContractTestCase):
+    """The README quick start, run in a home that has none of the conventional
+    root directories: every step exits 0 in the documented order."""
+
+    def test_quick_start_runs_clean_in_order(self) -> None:
+        workspace = self.fx.tmp / "quick-workspace"
+        workspace.mkdir()
+        hub = self.fx.tmp / "quick-hub"
+        for argv in (
+            ["init", "--root", str(workspace), "--yes"],
+            ["hub", "init", "--path", str(hub), "--yes"],
+            ["scan"],
+            ["doctor"],
+            ["score"],
+        ):
+            with self.subTest(step=argv[0]):
+                code, _, err = self.run_cli(argv)
+                self.assertEqual(code, 0, err)
+
+
 if __name__ == "__main__":
     unittest.main()

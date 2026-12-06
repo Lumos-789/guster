@@ -30,12 +30,16 @@ The ideas are borrowed with credit; the implementation is guster's own.
 
 ```bash
 cd <checkout>
-./bin/guster init --yes
+./bin/guster init --root <dir> --yes
 ./bin/guster hub init --path <hub> --yes
 ./bin/guster scan
 ./bin/guster doctor
 ./bin/guster score
 ```
+
+`<dir>` is the workspace root your projects live under. `--root` can be left
+out only when one of `~/Projects`, `~/code`, `~/dev` or `~/src` exists;
+without either the first command stops and says so.
 
 `guster check` runs the scan → doctor → score (with trend) pass as one command
 when you want the whole picture at once.
@@ -88,7 +92,9 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
   `guster init --root <dir>` on an initialized machine adds the directory to
   this list (deduplicated by resolved path, so `~/code` and its absolute
   spelling are one root); the other keys and the spelling of existing roots
-  are untouched.
+  are untouched. A config written earlier by `hub init`, `hub attach` or
+  `zones add` carries no `roots` yet; `init --root` adds them there the same
+  way.
 - **`hub`** — the attached Guster Hub path (written by `hub init`/`hub attach`).
 - **`scan_max_depth`** — how deep under each root the scanner walks looking
   for git repositories (default 5). Raise it for deeply nested layouts, lower

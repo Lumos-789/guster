@@ -29,12 +29,15 @@ Guster 是一个可分发的 Agent 插件，用来审计和演进整台机器的
 
 ```bash
 cd <checkout>
-./bin/guster init --yes
+./bin/guster init --root <dir> --yes
 ./bin/guster hub init --path <hub> --yes
 ./bin/guster scan
 ./bin/guster doctor
 ./bin/guster score
 ```
+
+`<dir>` 是你的项目所在的工作区根。只有当 `~/Projects`、`~/code`、`~/dev`、
+`~/src` 之一存在时才可以省略 `--root`；两者都没有时第一条命令会直接报错停下。
 
 想一次拿到全貌时，`guster check` 一条命令跑 scan → doctor → score（含趋势）。
 
@@ -102,7 +105,8 @@ zone 用 `zones` 子命令管理（`list`、`add <dir>`、`remove <dir>`），
 
 **已初始化的机器**：`guster init --root <path>` 是追加——新目录并入 `roots`
 （按解析后的路径去重，`~/code` 与其绝对写法算同一个根），其余键和既有根的
-写法原样保留。
+写法原样保留。先由 `hub init`、`hub attach` 或 `zones add` 写出的配置还没有
+`roots`；`init --root` 同样把根补进去。
 
 ## Lite Hub
 
