@@ -106,7 +106,55 @@
   that replaces it; the plugin hosts section says what the manifest self-check
   reports; the format spec's CTX-04 accepts quoted values and CTX-10 names the
   row shapes that raise `registry-format`.
-- Verified on Python 3.9.6 and 3.14 (332 tests each), plus the two node tests.
+- **A relative `hub` in `config.json` is refused, not read two ways.** `scan`,
+  `doctor` and the other commands that build a scan config accepted a relative
+  `hub` and resolved it against the current directory — the registry recorded
+  `hubcwd` — while `apply` refused the same config with "must be an absolute
+  path". Both sides now apply one rule: a relative `hub` in the config is
+  refused by every command with that message, and a relative `--hub` argument
+  is made absolute before it is used, so the registry and the scoped state key
+  no longer depend on the working directory.
+- **`git-unavailable` says why git could not answer.** A missing git binary, a
+  timeout and a non-zero exit were all folded into "could not be queried;
+  tracked state and commit dates are unknown", with a suggestion to fix git
+  access for the repository. Each project record now carries `git_error` (why
+  `git ls-files` failed, `null` when it answered) and the finding names the
+  cause per query: git not on the `PATH`, a timeout with its seconds, or the
+  exit status with git's first error line. It claims only what is missing —
+  tracked state where `git ls-files` failed, commit dates alone where only
+  `git log` did, in which case SIR is unaffected — and suggests installing git
+  when that is the cause. `git log` output is decoded with replacement instead
+  of strictly, so a path that is not valid UTF-8 (with `core.quotePath` off)
+  no longer stops `doctor`, `check` and `score` with a codec error. The rule
+  name, the severity, the exit codes and both timeouts are unchanged.
+- **`guster credentials` no longer scans the machine.** It ran a full scan and
+  rewrote `registry.json` to print a table that comes from one file: on a
+  60-repository fixture that was 60 git processes, and with `--root` the
+  machine-wide `registry.json` was replaced by a project-scoped table. It now
+  reads `~/.agents/credentials/registry.md` alone. The output is unchanged.
+- **`read_text(limit)` reads only what the limit allows.** It read the whole
+  file and then sliced it, so reading one million characters of a 419 MB JSON
+  artifact cost about 840 MB of resident memory. It now reads `limit`
+  characters off the file handle with the same decoding and newline handling
+  (1.8 MB on the same file); a call without a limit is unchanged.
+- **`--no-write` writes nothing and takes no lock.** `scan`, `doctor`, `score`
+  and `check` with `--no-write` still created `plans/`, `backups/` and `.lock`
+  under the state directory, held the lock for the whole scan, and exited 1 on
+  a read-only state directory or HOME. Such a run now creates no directory and
+  takes no lock: it reads the baseline when one is stored, then scans. The
+  write path is unchanged.
+- Tests pin four behaviours that were promised but not covered: `init
+  --project` leaves an existing `AGENTS.md` and `.agents/README.md` untouched,
+  a waiver `path` covers only the findings under it, a credential whose tracked
+  state is unverified costs SIR, and without a credential registry
+  `secret-undeclared` and `secret-missing` stay off. Five source mutations that
+  the suite let through are each caught now.
+- Docs: both skills say where the CLI lives — `bin/guster`, two levels above
+  the SKILL.md, or the full path when `guster` is not on the `PATH`. The README
+  states the git prerequisite, the absolute `hub` rule, what `git-unavailable`
+  reports, that `credentials` reads one file, and what a `--no-write` run
+  leaves behind.
+- Verified on Python 3.9.6 and 3.14 (347 tests each), plus the three node tests.
 
 ## 0.9.7 — 2026-11-26
 

@@ -44,7 +44,9 @@ without either the first command stops and says so.
 `guster check` runs the scan → doctor → score (with trend) pass as one command
 when you want the whole picture at once.
 
-The CLI is Python 3.9+ and has no third-party Python dependencies.
+The CLI is Python 3.9+ and has no third-party Python dependencies. It needs
+`git` on the `PATH` to learn which files are tracked and when they were last
+committed; without it those answers are unknown and reported as `git-unavailable`.
 
 Install a stable command on your `PATH`:
 
@@ -96,6 +98,9 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
   `zones add` carries no `roots` yet; `init --root` adds them there the same
   way.
 - **`hub`** — the attached Guster Hub path (written by `hub init`/`hub attach`).
+  It must be absolute: a relative value in `config.json` is refused by every
+  command, and a relative `--hub` argument is resolved against the current
+  directory before it is used.
 - **`scan_max_depth`** — how deep under each root the scanner walks looking
   for git repositories (default 5). Raise it for deeply nested layouts, lower
   it to speed up huge trees.
@@ -273,9 +278,13 @@ Guster reads `~/.agents/credentials/registry.md` and checks it against every cre
 
 - `secret-undeclared` - a credential file is not registered.
 - `secret-missing` - a registered location no longer exists.
-- `git-unavailable` - a repository could not be queried, so tracked state and
-  commit dates are unknown. SIR counts those credentials as unverified rather
-  than clean.
+- `git-unavailable` - a repository could not be queried. The finding names the
+  cause per query — git missing from the `PATH`, `git ls-files` or `git log`
+  timing out (10 and 30 seconds), or a non-zero exit with git's own message —
+  and says which answer is missing: tracked state where `git ls-files` failed,
+  commit dates alone where only `git log` did. SIR counts credentials whose
+  tracked state is unknown as unverified rather than clean; a repository whose
+  commit dates alone are missing falls back to file dates for FRS.
 
 `secret-undeclared` and `secret-missing` apply only when the registry exists
 and parses at least one row: with `~/.agents/credentials/registry.md` missing,
@@ -284,7 +293,7 @@ means exactly that. Create the table (header row plus one row, like the
 copyable example below) to enable them.
 
 The registry holds scope (`company` / `personal`), site, account, kind, location and variable names.
-It never holds values. `guster credentials` prints the split. A copyable row
+It never holds values. `guster credentials` prints the split; it reads that one file alone — no scan, and nothing is written under the state directory. A copyable row
 (column order is fixed — see the format spec; the first six columns are
 required, `keys`/`used_by`/`status` are optional):
 
@@ -308,7 +317,7 @@ required, `keys`/`used_by`/`status` are optional):
 ## Safety
 
 - Read-only on your workspace by default. `apply --yes`, `init --yes` (including the config write that adds a root), `hub init --yes`, `hub attach` and `zones add`/`zones remove` are the only commands that change workspace files or Guster config on their own; `export` always writes one report file — `<state-dir>/context-health.md` by default, or the path you name with `--out`. `--format json` writes only the `.json` report (no Markdown).
-- Guster keeps five files under its state directory (`~/.agents/guster/`, or `scoped/<hash>/`): `config.json` (roots/zones/hub, written by `init`, `hub init`/`attach` and `zones`), `registry.json`, which every scanning command rewrites (`status` included, when no registry exists yet; a corrupt one is still rewritten, and `doctor`, `check`, `plan findings` and `export` report it as `registry-drift` "Machine registry baseline is corrupt" — `status` warns and rescans), `findings.json` from `doctor`, `metrics.jsonl` from `score`, and the transient `.lock` that serializes concurrent runs. `--no-write` suppresses the state writes of `scan`, `doctor`, `score` and `check` only. (`plans/` and `backups/` are directories, not files.)
+- Guster keeps five files under its state directory (`~/.agents/guster/`, or `scoped/<hash>/`): `config.json` (roots/zones/hub, written by `init`, `hub init`/`attach` and `zones`), `registry.json`, which every scanning command rewrites (`status` included, when no registry exists yet; a corrupt one is still rewritten, and `doctor`, `check`, `plan findings` and `export` report it as `registry-drift` "Machine registry baseline is corrupt" — `status` warns and rescans), `findings.json` from `doctor`, `metrics.jsonl` from `score`, and the transient `.lock` that serializes concurrent runs. `--no-write` turns `scan`, `doctor`, `score` and `check` into runs that write nothing: no state directory is created and no lock is taken, so they also work on a read-only state directory or HOME and do not queue behind a running scan. (`plans/` and `backups/` are directories, not files.)
 - Credential values are never persisted or printed; scans keep only paths and redacted shapes, and a scanned document's front-matter drops keys named like credentials.
 - No automatic `git add`, `commit`, `push` or deploy.
 - Tracked files you do not own or have no authority over — a shared or employer repository usually qualifies — are not ordinary migration targets.

@@ -41,7 +41,8 @@ cd <checkout>
 
 想一次拿到全貌时，`guster check` 一条命令跑 scan → doctor → score（含趋势）。
 
-CLI 依赖 Python 3.9+，无第三方 Python 依赖。
+CLI 依赖 Python 3.9+，无第三方 Python 依赖。读取「哪些文件已入库、最后一次提交是何时」
+需要 `git` 在 `PATH` 上；缺它时这两项答案未知，报为 `git-unavailable`。
 
 安装一个稳定的 `guster` 命令：
 
@@ -86,6 +87,8 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
 - **`roots`** —— 扫 git 仓库的工作区根。必须是「已存在的绝对路径」列表；
   裸字符串、空列表、相对路径、不存在的目录都会 fail-loud，绝不悄悄换解释。
 - **`hub`** —— 已接入的 Guster Hub 路径（由 `hub init`/`hub attach` 写入）。
+  必须是绝对路径：`config.json` 里写相对路径会被所有命令拒绝；命令行 `--hub` 传相对
+  路径时先按当前目录解析成绝对路径再用。
 - **`scan_max_depth`** —— 在每个 root 下找 git 仓库时的目录递归深度（默认 5）。
   嵌套深的布局可以调大，巨大的目录树可以调小加速。
 - **`zones`** —— 不是仓库的工具区：想让一个工具目录被治理、又不必把每个工具
@@ -211,11 +214,11 @@ Guster 读取 `~/.agents/credentials/registry.md`，并对照它检查发现的�
 
 - `secret-undeclared` — 凭据文件没有登记。
 - `secret-missing` — 已登记的位置已不存在。
-- `git-unavailable` — 某个仓库查询失败，跟踪状态与提交日期未知；SIR 会把这类凭据记为「未核实」而不是「干净」。
+- `git-unavailable` — 某个仓库查询失败。发现按查询点名原因——`PATH` 里没有 git、`git ls-files` 或 `git log` 超时（分别为 10 秒与 30 秒）、非零退出并带上 git 自己的报错——并说明缺的是哪个答案：`git ls-files` 失败则跟踪状态未知，只有 `git log` 失败则只缺提交日期。跟踪状态未知的凭据 SIR 记为「未核实」而不是「干净」；只缺提交日期的仓库在 FRS 里退回文件日期。
 
 `secret-undeclared` 与 `secret-missing` 只在登记表存在且解析出至少一行时生效：`~/.agents/credentials/registry.md` 缺失时这两项检查整体关闭——`guster credentials` 打印 `registry: (missing)` 就是这个意思。照下方的表头加一行样例把表建起来即可启用。
 
-登记表保存范围（`company` / `personal`）、站点、账号、类型、位置和变量名，从不保存凭据值。`guster credentials` 按范围输出。一行可复制的样例（列序固定——详见格式规范；前 6 列必填，`keys`/`used_by`/`status` 可选）：
+登记表保存范围（`company` / `personal`）、站点、账号、类型、位置和变量名，从不保存凭据值。`guster credentials` 按范围输出；它只读这一个文件——不扫描，也不往状态目录写任何东西。一行可复制的样例（列序固定——详见格式规范；前 6 列必填，`keys`/`used_by`/`status` 可选）：
 
 ```markdown
 | ID | scope | site | account | kind | locations | keys | used_by | status |
@@ -237,7 +240,7 @@ Guster 读取 `~/.agents/credentials/registry.md`，并对照它检查发现的�
 ## 安全边界
 
 - 默认不写工作区：只有 `apply --yes`、`init --yes`（含追加 root 时的配置写入）、`hub init --yes`、`hub attach` 和 `zones add`/`zones remove` 会自行改动工作区文件或 Guster 配置；`export` 总会写一个报告文件——默认 `<state-dir>/context-health.md`，或 `--out` 指定的路径；`--format json` 只写 `.json` 报告（不再同时写 Markdown）。
-- Guster 会在状态目录（`~/.agents/guster/` 或 `scoped/<hash>/`）维护五个文件：`config.json`（roots/zones/hub，由 `init`、`hub init`/`attach` 和 `zones` 写入）、所有扫描类命令都会重写的 `registry.json`（`status` 在没有 registry 时也会写；已损坏的照样重写，`doctor`、`check`、`plan findings`、`export` 会报一条 `registry-drift`「Machine registry baseline is corrupt」——`status` 则告警后重扫）、`doctor` 的 `findings.json`、`score` 的 `metrics.jsonl`，以及串行化并发运行的临时 `.lock`。`--no-write` 只对 `scan`、`doctor`、`score`、`check` 关闭本命令的状态写入。（`plans/` 与 `backups/` 是目录，不算文件。）
+- Guster 会在状态目录（`~/.agents/guster/` 或 `scoped/<hash>/`）维护五个文件：`config.json`（roots/zones/hub，由 `init`、`hub init`/`attach` 和 `zones` 写入）、所有扫描类命令都会重写的 `registry.json`（`status` 在没有 registry 时也会写；已损坏的照样重写，`doctor`、`check`、`plan findings`、`export` 会报一条 `registry-drift`「Machine registry baseline is corrupt」——`status` 则告警后重扫）、`doctor` 的 `findings.json`、`score` 的 `metrics.jsonl`，以及串行化并发运行的临时 `.lock`。`--no-write` 让 `scan`、`doctor`、`score`、`check` 变成什么都不写的运行：不建状态目录、不取锁，因此在只读的状态目录或 HOME 下照样能跑，也不会排在正在进行的扫描后面。（`plans/` 与 `backups/` 是目录，不算文件。）
 - 永不持久化或输出凭据值；扫描只保留路径和脱敏形态，被扫文档的 front-matter 里键名像凭据的键在入库前丢弃。
 - 不自动 `git add` / `commit` / `push` / 部署。
 - 不拥有、也无权变更其 tracked 文件的仓库——共享仓或雇主仓通常是——不是普通迁移目标。
