@@ -1007,7 +1007,7 @@ class GusterCoreTests(unittest.TestCase):
 
     def test_extract_pointers_ignores_home_paths_in_remote_commands(self) -> None:
         text = (
-            "mini 上跑法：`ssh mini` 后 "
+            "远程主机上的跑法：`ssh buildhost` 后 "
             "`VIDEOEDIT_FFMPEG=~/videoedit/bin/ffmpeg python3 ~/videoedit/videoedit.py run`\n"
             "本机路径 `~/.agents/skills/watch-video` 仍然校验。\n"
         )

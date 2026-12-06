@@ -23,7 +23,7 @@ The ideas are borrowed with credit; the implementation is guster's own.
 - **Plans** structural changes as reviewable JSON plans.
 - **Applies** only with `--yes`, backing up every touched path and rolling back
   automatically when an operation fails.
-- **Initializes** a standard `.agents/` layout for a new project or a new machine.
+- **Initializes** a project's standard `.agents/` layout (`init --project`), or the Guster state directory and its config on a new machine (`init`).
 - **Scaffolds** a lite Guster Hub when the user does not have a data plane yet.
 
 ## Quick start
@@ -154,7 +154,7 @@ The core roots are declared at creation time:
 guster hub init --path <hub> --knowledge notes --projects work --tools scripts --yes
 ```
 
-Under `hub.yaml` schema 2 the layout is declarative: `knowledge` and `projects` must be declared under `paths` — a missing declaration fails loud — while every other section (such as `tools`) is optional. Relative declarations stay inside the Hub; any section may instead be declared external (absolute or `~/`). Declarations are recorded in `hub.yaml` under `paths` and can be changed later.
+Under `hub.yaml` schema 2 the layout is declarative: `knowledge` and `projects` must be declared under `paths` — a missing declaration fails loud — while every other section (such as `tools`) is optional. Relative declarations stay inside the Hub; any section may instead be declared external (absolute or `~/`). Declarations are recorded in `hub.yaml` under `paths` and can be changed later. The three `hub init` arguments (`--knowledge`, `--projects`, `--tools`) accept Hub-relative paths only; a section that lives outside the Hub is declared by editing `paths` in `hub.yaml` after creation.
 
 Scanning follows the directories that exist, not a mode: there is no `profile` concept in `hub.yaml` (a leftover key from an older version is ignored, as are unknown top-level manifest keys). Knowledge subzones are discovered, not enumerated — every first-level directory under the knowledge root (`general/`, `projects/`, `machines/`, ...) is scanned and index-checked. A hub is also scanned across the configured project state root, `register/`, `handoff/`, `reports/`, `output/`, `.agents/plans/` and `strategy.md` whenever those exist; other hub directories are not scanned. The hub's own `AGENTS.md` and `README.md` are entry documents: their pointers are checked like the knowledge index's, in hub scope and in the machine-wide run. A repository checked out inside a hub section is a project, not hub content: the walk stops at its git root, so audit it by adding its parent directory as a root (`guster init --root <dir>`). Generated or runtime areas such as `out/`, `.manual-site/`, `.playwright-mcp/` and `.codegraph/` are not treated as knowledge sources. `--scope hub` covers the hub directory and every section declared outside it; local wiki and machine-level secrets belong to the machine scope.
 
@@ -329,7 +329,7 @@ required, `keys`/`used_by`/`status` are optional):
 |---|---|
 | `0` | success — clean run, or findings no worse than `medium` |
 | `1` | tool/config error: malformed or unreadable plan, an apply that failed mid-operation and was rolled back, missing workspace root, invalid `config.json` (non-list `roots`, a bad root/zone/hub path, empty `roots`, no scan candidates — run `guster init`); `hub status` also returns 1 when the attached hub fails its checks |
-| `2` | `doctor`/`check` found `high` (but no `critical`) findings; `score --fail-under` below target or CHI not computable; `hub validate` failed the lite contract |
+| `2` | `doctor`/`check` found `high` (but no `critical`) findings; `score --fail-under` below target or CHI not computable; `hub validate` failed the lite contract; a command-line usage error — an unknown command or argument, which argparse reports on stderr with its usage and a `guster [command]: error: …` line before anything runs |
 | `3` | `doctor`/`check` found `critical` findings |
 | `4` | `apply`, `init` or `hub init` refused the plan at preflight — nothing was touched (missing move source, existing destination, invalid `hub init` target; an `init --project` target that only fails mid-apply exits 1 after rollback) |
 

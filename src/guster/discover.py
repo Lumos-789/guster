@@ -759,7 +759,7 @@ def scan_local_wiki(
 
 def count_zone_tools(root: Path) -> int:
     """Tool count for a zone summary: flat zones hold tools at depth 1,
-    grouped zones (like common/company) hold them at depth 2."""
+    grouped zones (like vendor/acme) hold them at depth 2."""
     if not root.is_dir():
         return 0
     count = 0

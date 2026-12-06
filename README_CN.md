@@ -22,7 +22,7 @@ Guster 是一个可分发的 Agent 插件，用来审计和演进整台机器的
 - **评分** 用七个维度和一个 CHI 仪表盘衡量上下文健康。
 - **计划** 把结构变更写成可审阅的 JSON plan。
 - **执行** 只有带 `--yes` 才写入；每个被改路径先备份，操作失败自动回滚。
-- **初始化** 新项目或新机器的标准 `.agents/` 布局。
+- **初始化** 新项目的标准 `.agents/` 布局（`init --project`），或新机器上的 Guster 状态目录与配置（`init`）。
 - **脚手架** 用户还没有数据面时，生成一个 Lite Guster Hub。
 
 ## 快速开始
@@ -142,7 +142,7 @@ Guster/
 guster hub init --path <hub> --knowledge notes --projects work --tools scripts --yes
 ```
 
-`hub.yaml` schema 2 下布局是声明式的：`knowledge` 与 `projects` 必须在 `paths` 下显式声明——缺一个直接 fail-loud——其余节（如 `tools`）可选。相对声明必须留在 Hub 内；任何节都可以改声明为外部路径（绝对路径或 `~/`）。声明记录在 `hub.yaml` 的 `paths` 下，之后也可以修改。
+`hub.yaml` schema 2 下布局是声明式的：`knowledge` 与 `projects` 必须在 `paths` 下显式声明——缺一个直接 fail-loud——其余节（如 `tools`）可选。相对声明必须留在 Hub 内；任何节都可以改声明为外部路径（绝对路径或 `~/`）。声明记录在 `hub.yaml` 的 `paths` 下，之后也可以修改。`hub init` 的 `--knowledge`、`--projects`、`--tools` 三个参数只接受 Hub 内的相对路径；要声明 Hub 之外的分区，在创建后编辑 `hub.yaml` 的 `paths`。
 
 扫描按目录是否存在走，不是开关：`hub.yaml` 没有 `profile` 概念（旧版残留的键会被忽略，未知的 manifest 顶层键同样忽略）。knowledge 子区是动态发现的，不写死枚举——knowledge 根下任意一层目录（`general/`、`projects/`、`machines/`……）都会被扫描并做索引检查。Hub 只要有配置的项目状态根、`register/`、`handoff/`、`reports/`、`output/`、`.agents/plans/` 和 `strategy.md`，就会被扫到；其余 Hub 目录不扫。Hub 自己的 `AGENTS.md` 与 `README.md` 是入口文档：其中的指针与知识索引同级受检，Hub 范围和全机运行都查。检出在 Hub 分区里的仓库算项目、不算 Hub 内容：遍历到它的 git 根即止，要审计它就把其上级目录加为扫描根（`guster init --root <dir>`）。`out/`、`.manual-site/`、`.playwright-mcp/`、`.codegraph/` 等生成物或运行态不作为知识源。`--scope hub` 覆盖 Hub 目录及声明在 Hub 之外的各分区；本地 wiki 和机器级凭据归机器范围。
 
@@ -252,7 +252,7 @@ Guster 读取 `~/.agents/credentials/registry.md`，并对照它检查发现的�
 |---|---|
 | `0` | 成功——干净运行，或 finding 严重度不高于 `medium` |
 | `1` | 工具/配置错误：plan 损坏或不可读、执行中失败且已回滚的 apply、工作区根不存在、`config.json` 无效（`roots` 非列表、root/zone/hub 路径坏、`roots` 为空、无可扫候选——跑 `guster init`）；已接入 hub 校验不过时 `hub status` 也返回 1 |
-| `2` | `doctor`/`check` 发现 `high`（但无 `critical`）finding；`score --fail-under` 低于目标或 CHI 不可算；`hub validate` 未过 Lite 契约 |
+| `2` | `doctor`/`check` 发现 `high`（但无 `critical`）finding；`score --fail-under` 低于目标或 CHI 不可算；`hub validate` 未过 Lite 契约；命令行用法错误——未知的命令或参数，argparse 在 stderr 打印用法和一行 `guster [command]: error: …`，什么都不做就退出 |
 | `3` | `doctor`/`check` 发现 `critical` finding |
 | `4` | `apply`、`init` 或 `hub init` 在 preflight 拒绝了 plan——什么都没动（move 源不存在、目标已存在、`hub init` 目标无效；`init --project` 目标若在执行中才失败，回滚后按第 1 行退出 1） |
 

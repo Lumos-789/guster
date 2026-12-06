@@ -784,7 +784,7 @@ def _line_at(text: str, offset: int) -> str:
 
 
 def _is_remote_command(line: str) -> bool:
-    # `ssh mini` + `~/...` in the same line names the remote home, not a local path.
+    # `ssh host` + `~/...` in the same line names the remote home, not a local path.
     if re.search(r"\bssh\s+(?:-[\w-]+\s+)*[A-Za-z0-9._-]+", line):
         return True
     return re.search(r"\b(?:scp|rsync)\b[^\n]*?[A-Za-z0-9._-]+:~/", line) is not None

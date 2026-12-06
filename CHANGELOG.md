@@ -154,7 +154,38 @@
   states the git prerequisite, the absolute `hub` rule, what `git-unavailable`
   reports, that `credentials` reads one file, and what a `--no-write` run
   leaves behind.
-- Verified on Python 3.9.6 and 3.14 (347 tests each), plus the three node tests.
+- **A rolled-back `write` leaves no empty directories.** A `write` whose
+  target parents did not exist created them, but only the file was recorded
+  for undo: when a later operation failed, the rollback removed the file and
+  left every new directory behind. The parents are now recorded ahead of the
+  write, as a `move`'s destination directories are, and removed once the file
+  is gone.
+- **`plan.schema.json` says what an `id` may be.** `apply` refuses an id with
+  a space or a path separator, while the published schema accepted any
+  non-empty string, so a plan that passed a schema check was still refused at
+  the dry-run. The schema's `id` now carries the same pattern the CLI
+  enforces.
+- **The example in a plan contract error is a complete plan.** It showed
+  `version` and `operations` only, so a plan written after it was refused
+  again for the missing `id`, `created_at`, `title` and `notes`. The example
+  carries all six required keys, uses absolute path placeholders and satisfies
+  the contract itself; the reformat playbook names the six keys too.
+- **`init --project` lists each operation once in a dry run.** The eight
+  operations were printed twice.
+- **Files a first run creates are 0600.** The first-run `config.json`,
+  `metrics.jsonl` and the config backup that `hub attach` writes before it
+  changes the hub path were created with the umask default, while
+  `registry.json`, `findings.json` and the plans were 0600. A `write` that
+  creates a new file inside the state directory, an appended metric line and
+  the backup now create the file 0600; an existing file keeps its mode.
+- Docs: exit code 2 also covers a command-line usage error, which announces
+  itself on stderr (README, README_CN and the skill); `init` creates the
+  state directory and its config, and the `.agents/` layout is
+  `init --project`'s; the three `hub init` path arguments accept Hub-relative
+  paths only, and an external section is declared by editing `hub.yaml`; the
+  plugin's agent instructions say that `export` always writes a report; two
+  source comments and one test fixture use neutral example names.
+- Verified on Python 3.9.6 and 3.14 (350 tests each), plus the three node tests.
 
 ## 0.9.7 — 2026-11-26
 
