@@ -151,6 +151,24 @@ class GusterCoreTests(unittest.TestCase):
         self.assertTrue((target / ".agents" / "README.md").is_file())
         self.assertTrue((target / "AGENTS.md").is_file())
 
+    def test_init_project_never_rewrites_an_established_instruction_file_or_index(self) -> None:
+        target = self.fx.tmp / "established-project"
+        write(target / "AGENTS.md", "# House rules\n\nKeep this text exactly as it is.\n")
+        write(target / ".agents" / "README.md", "# House index\n\n| `plans/a.md` |\n")
+        established = {
+            path: path.read_bytes()
+            for path in (target / "AGENTS.md", target / ".agents" / "README.md")
+        }
+        plan = plan_init_project(target)
+        writes = [op["path"] for op in plan["operations"] if op["kind"] == "write"]
+        self.assertEqual(writes, [], writes)
+        result = apply_plan(plan, self.fx.state, dry_run=False, yes=True, extra_bases=[self.fx.tmp])
+        self.assertTrue(result["ok"], result)
+        for path, content in established.items():
+            self.assertEqual(path.read_bytes(), content)
+        for slot in ("plans", "wiki", "evidence", "skills", "tmp", "archive"):
+            self.assertTrue((target / ".agents" / slot).is_dir(), slot)
+
     def test_plan_move_creates_backup_without_pointer(self) -> None:
         src = self.fx.project / ".agents" / "task-x"
         dst = self.fx.project / ".agents" / "evidence" / "task-x"
@@ -923,6 +941,17 @@ class GusterCoreTests(unittest.TestCase):
         self.assertIn("secret-undeclared", rules)
         self.assertIn("secret-missing", rules)
 
+    def test_without_a_credential_registry_the_two_registry_checks_stay_off(self) -> None:
+        registry = self.fx.registry()
+        self.assertIsNone(registry["secrets"]["registry"]["path"])
+        policy = run_policy(registry, self.fx.config())
+        # unregistered credential files exist, so the check would have something to flag
+        self.assertGreaterEqual(policy["stats"]["secret_total"], 1)
+        rules = {item["rule"] for item in policy["findings"]}
+        self.assertNotIn("secret-undeclared", rules)
+        self.assertNotIn("secret-missing", rules)
+        self.assertEqual(policy["stats"]["credentials_registered"], 0)
+
     def test_extract_pointers_ignores_file_templates(self) -> None:
         text = (
             "产出 `sites/sNNN.md`、`videos/vNNN.md`、`media/NNN.mp4`，"
@@ -1024,6 +1053,27 @@ class GusterCoreTests(unittest.TestCase):
         self.assertNotIn("broken-pointer", rules)
         self.assertIn("misplaced-artifact", rules)
         self.assertEqual(len(policy["waived"]), 1)
+        self.assertEqual(policy["waived"][0]["waiver_reason"], "upstream-owned AGENTS.md")
+
+    def test_a_path_scoped_waiver_covers_only_the_findings_under_that_path(self) -> None:
+        # the same rule fires inside the waived path (the project) and outside it (the hub index)
+        write(self.fx.hub / "knowledge" / "README.md", "# Knowledge\n\n| `general/gone.md` |\n")
+        write(
+            self.fx.hub / "hub.yaml",
+            "name: Test Hub\nschema: 1\n"
+            "doctor:\n"
+            "  waivers:\n"
+            "    - rule: broken-pointer\n"
+            f"      path: {self.fx.project}\n"
+            "      reason: upstream-owned AGENTS.md\n",
+        )
+        policy = run_policy(self.fx.registry(), self.fx.config())
+        kept = [item["path"] for item in policy["findings"] if item["rule"] == "broken-pointer"]
+        self.assertEqual(kept, [str((self.fx.hub / "knowledge" / "README.md").resolve())])
+        self.assertEqual(
+            [item["path"] for item in policy["waived"]],
+            [str((self.fx.project / "AGENTS.md").resolve())],
+        )
         self.assertEqual(policy["waived"][0]["waiver_reason"], "upstream-owned AGENTS.md")
 
     def test_waiver_without_reason_fails_loud(self) -> None:
@@ -1137,6 +1187,59 @@ class GusterCoreTests(unittest.TestCase):
         self.assertIn("git-unavailable", rules)
         self.assertEqual(policy["stats"]["secret_tracking_unknown"], 1)
         self.assertEqual([project["git_state"] for project in registry["projects"]], ["error"])
+
+    def test_a_credential_of_unknown_tracked_state_costs_sir(self) -> None:
+        home = self.fx.tmp / "probe-home"
+        registry_md = home / ".agents" / "credentials" / "registry.md"
+
+        def declare(env_path: Path) -> None:
+            write(
+                registry_md,
+                "# Registry\n\n"
+                "| ID | scope | site | account | kind | locations | keys |\n"
+                "|---|---|---|---|---|---|---|\n"
+                f"| t1 | company | Local | me | env | {env_path} | - |\n",
+            )
+
+        def scores(project: Path) -> dict:
+            config = ScanConfig(
+                home=home,
+                hub=None,
+                roots=[project],
+                state_dir=self.fx.tmp / "probe-state",
+                plugin_root=ROOT,
+                max_depth=3,
+                now="2026-11-03T00:00:00+08:00",
+            )
+            registry = scan(config)
+            return compute_metrics(registry, run_policy(registry, config))
+
+        # git cannot answer for a bare .git directory: the one credential is registered
+        # and not in git as far as anyone can tell, yet its tracked state is unverified
+        unknown = self.fx.tmp / "unknown"
+        write(unknown / "AGENTS.md", "# Plain\n")
+        (unknown / ".git").mkdir(parents=True)
+        env_path = unknown / ".env"
+        write(env_path, "TOKEN=x\n")
+        declare(env_path)
+        metrics = scores(unknown)
+        self.assertEqual(
+            {key: metrics["raw"][key] for key in ("secret_total", "secret_undeclared_outside", "secret_in_git", "inline_bearers", "secret_tracking_unknown")},
+            {"secret_total": 1, "secret_undeclared_outside": 0, "secret_in_git": 0, "inline_bearers": 0, "secret_tracking_unknown": 1},
+        )
+        self.assertEqual((metrics["metrics"]["sir"], metrics["scores"]["sir"]), (0.0, 0.0))
+        self.assertIn("1 unverifiable", render_report({}, {"findings": [], "waived": [], "stats": {}}, metrics))
+
+        # the same file in a repository git does answer for, untracked: verified clean
+        verified = self.fx.tmp / "verified"
+        write(verified / "AGENTS.md", "# Plain\n")
+        subprocess.run(["git", "init", "-q", str(verified)], check=True)
+        env_path = verified / ".env"
+        write(env_path, "TOKEN=x\n")
+        declare(env_path)
+        metrics = scores(verified)
+        self.assertEqual(metrics["raw"]["secret_tracking_unknown"], 0)
+        self.assertEqual(metrics["scores"]["sir"], 100.0)
 
     def test_env_files_are_found_beyond_one_level(self) -> None:
         deep = self.fx.project / "server" / "config" / ".env"
