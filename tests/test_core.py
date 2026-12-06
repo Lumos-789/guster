@@ -256,6 +256,22 @@ class GusterCoreTests(unittest.TestCase):
         self.assertEqual(package["version"], zcode["version"])
         self.assertIn(f'version = "{__version__}"', pyproject)
 
+    def test_every_self_checked_manifest_ships_in_the_files_list(self) -> None:
+        from guster.discover import scan_plugin_manifests
+
+        package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+        shipped = [str(ROOT / entry.rstrip("/")) for entry in package["files"]]
+        for value in scan_plugin_manifests(ROOT).values():
+            manifest = str(Path(value["path"]))
+            covered = any(
+                manifest == base or manifest.startswith(base + os.sep) for base in shipped
+            )
+            self.assertTrue(
+                covered,
+                f"{Path(manifest).relative_to(ROOT)} is read by the self-check "
+                "but absent from the package.json files list",
+            )
+
     def test_governance_doc_declared_empty_entry_fails_loud(self) -> None:
         write(self.fx.hub / "hub.yaml", 'schema_version: 1\ngovernance_docs:\n  - ""\n')
         with self.assertRaises(ValueError):

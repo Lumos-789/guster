@@ -23,6 +23,7 @@
     "cordis.patch.yml",
     ".codex-plugin/plugin.json",
     ".zcode-plugin/plugin.json",
+    "package.json",
     "README.md",
     "README_CN.md",
     "CHANGELOG.md",
