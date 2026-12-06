@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import __version__
-from .discover import ScanConfig, count_zone_tools, default_roots, scan
+from .discover import (
+    ScanConfig,
+    count_zone_tools,
+    default_roots,
+    scan,
+    scan_credential_registry,
+)
 from .executor import ApplyError, ConfigError, apply_plan, init_home
 from .hub import attach_hub, default_hub_path, init_hub, validate_hub
 from .metrics import compute_metrics, metric_line
@@ -955,8 +961,9 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 def cmd_credentials(args: argparse.Namespace) -> int:
     config = build_config(args)
-    registry, _, _ = do_scan(config, write=True)
-    info = (registry.get("secrets") or {}).get("registry") or {}
+    # The table is one file under HOME: a machine scan here would cost a git
+    # process per repository only to rewrite registry.json and read none of it.
+    info = scan_credential_registry(config.home)
     entries = info.get("entries") or []
     scopes: Dict[str, List[Dict[str, str]]] = {}
     for entry in entries:

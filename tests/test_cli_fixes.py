@@ -238,6 +238,57 @@ class CredentialsJsonTests(Sandbox):
         self.assertIn("line 3", warnings[0])
 
 
+class CredentialsReadOnlyTests(Sandbox):
+    """`credentials` prints one file under HOME: it must not scan the machine
+    (a git process per repository) and rewrite registry.json to do so."""
+
+    REGISTRY = (
+        "# Registry\n\n"
+        "| ID | scope | site | account | kind | locations | keys |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| a1 | company | example.com | me | token | ~/.agents/credentials/a1 | k1 |\n"
+        "| b2 | personal | example.org | me2 | password | ~/.agents/credentials/b2 | - |\n"
+    )
+
+    def test_credentials_neither_rescans_nor_rewrites_the_registry(self) -> None:
+        from guster.discover import scan_credential_registry
+
+        write(self.home / ".agents" / "credentials" / "registry.md", self.REGISTRY)
+        argv = ["--root", str(self.workspace), "--state-dir", str(self.state)]
+        code, _, err = self.run_cli(["scan", *argv])
+        self.assertEqual(code, 0, err)
+        registry = self.state / "registry.json"
+        before = registry.stat()
+        content = registry.read_bytes()
+        real_run = subprocess.run
+        git_calls = []
+
+        def counting_run(args, *positional, **keywords):
+            if list(args)[:1] == ["git"]:
+                git_calls.append(list(args))
+            return real_run(args, *positional, **keywords)
+
+        with mock.patch("guster.util.subprocess.run", side_effect=counting_run):
+            code, out, err = self.run_cli(["credentials", *argv, "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(git_calls, [])
+        after = registry.stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns, after.st_size), (before.st_ino, before.st_mtime_ns, before.st_size))
+        self.assertEqual(registry.read_bytes(), content)
+        self.assertEqual(json.loads(out), scan_credential_registry(self.home))
+        self.assertEqual([entry["id"] for entry in json.loads(out)["entries"]], ["a1", "b2"])
+
+    def test_credentials_leaves_a_fresh_state_dir_untouched(self) -> None:
+        write(self.home / ".agents" / "credentials" / "registry.md", self.REGISTRY)
+        state = self.tmp / "fresh-state"
+        code, out, err = self.run_cli(
+            ["credentials", "--root", str(self.workspace), "--state-dir", str(state)]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("company 公司（1）", out)
+        self.assertFalse(state.exists(), "a table listing must not create the state directory")
+
+
 class ZonesPathTests(Sandbox):
     def test_a_relative_zone_path_is_blamed_on_the_argument(self) -> None:
         (self.tmp / "relzone").mkdir()
