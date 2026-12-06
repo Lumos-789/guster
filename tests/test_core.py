@@ -3181,6 +3181,26 @@ class KnowledgeV1ContractTests(unittest.TestCase):
         self.assertTrue(fmt)
         self.assertIn("inline list", str(fmt[0]))
 
+    def test_a_list_valued_type_is_a_format_finding_not_a_crash(self) -> None:
+        hub = self.make_hub("list-type-hub")
+        head = "schema: knowledge/v1\nstatus: active\ntopic: t\nas_of: '2026-11-19'\nupdated: '2026-11-19'\n"
+        docs = {
+            "list-howto.yaml": head + "id: list-howto\ntype: [howto]\n",
+            "list-state.yaml": head + "id: list-state\ntype: [state]\n",
+        }
+        for filename, text in docs.items():
+            write(hub / "knowledge" / "general" / filename, text)
+            self.index(hub, filename)
+        config = self.config(hub)
+        policy = run_policy(scan(config), config)
+        fmt = [f for f in policy["findings"] if f["rule"] == "knowledge-format"]
+        self.assertEqual(len(fmt), 1)
+        self.assertEqual(
+            fmt[0]["path"], str((hub / "knowledge" / "general" / "list-howto.yaml").resolve())
+        )
+        for filename in docs:
+            self.assertIn(f"{filename}: type must be a scalar", str(fmt[0]["evidence"]))
+
     def test_indented_register_rows_are_parsed(self) -> None:
         from guster.util import parse_register_rows
 

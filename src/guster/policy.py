@@ -600,6 +600,8 @@ def _check_knowledge_v1(
         doc_type = head.get("type")
         if doc_type is None:
             issues.append("type is missing (vocabulary: " + ", ".join(sorted(KNOWLEDGE_TYPES)) + ")")
+        elif not isinstance(doc_type, str):
+            issues.append("type must be a scalar like howto, not a list")
         elif doc_type not in KNOWLEDGE_TYPES:
             issues.append(f"type {doc_type!r} not in vocabulary {sorted(KNOWLEDGE_TYPES)}")
         if "status" in head and not isinstance(head.get("status"), str):
@@ -642,7 +644,8 @@ def _check_knowledge_v1(
         if issues:
             format_bad.append((str(path), issues))
         if (
-            doc_type in KNOWLEDGE_STALE_TYPES
+            isinstance(doc_type, str)
+            and doc_type in KNOWLEDGE_STALE_TYPES
             and doc_status == "active"
             and isinstance(updated_value, str)
             and DATE_ONLY_RE.match(updated_value)
