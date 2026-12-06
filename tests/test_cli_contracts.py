@@ -657,6 +657,78 @@ class InitCompletesARootlessConfigContracts(ContractTestCase):
         self.assertEqual((state / "config.json").read_text(encoding="utf-8"), payload)
 
 
+class RelativeHubPathContracts(ContractTestCase):
+    """A relative hub: the config form was accepted by every scanning command
+    (answering to whatever the CWD was) and refused by `apply` alone, and a
+    relative `--hub` argument was recorded as given."""
+
+    def relative_hub_config(self, name: str) -> Path:
+        state = self.fx.tmp / name
+        state.mkdir()
+        write(
+            state / "config.json",
+            json.dumps({"version": 1, "roots": [str(self.fx.workspace)], "hub": "hubcwd"}),
+        )
+        return state
+
+    def test_a_relative_config_hub_is_refused_by_scan_and_apply_with_one_wording(self) -> None:
+        state = self.relative_hub_config("rel-hub-state")
+        cwd = self.fx.tmp / "rel-hub-cwd"
+        write(cwd / "hubcwd" / "AGENTS.md", "# Hub\n")  # ./hubcwd resolves here
+        plan_path = self.fx.tmp / "empty-plan.json"
+        write(
+            plan_path,
+            json.dumps(
+                {
+                    "version": 1,
+                    "id": "empty-plan",
+                    "title": "empty",
+                    "created_at": "2026-12-06T00:00:00+00:00",
+                    "notes": "",
+                    "operations": [],
+                }
+            ),
+        )
+        original = os.getcwd()
+        os.chdir(cwd)
+        try:
+            messages = {}
+            for command in (["scan"], ["apply", str(plan_path)], ["hub", "status"]):
+                with self.subTest(command=command):
+                    code, _, err = self.run_cli([*command, "--state-dir", str(state)])
+                    self.assertEqual(code, 1, err)
+                    self.assertIn("Guster config 'hub' must be an absolute path: 'hubcwd'", err)
+                    messages[command[0]] = err
+            os.chdir(self.fx.workspace)  # no ./hubcwd under this CWD
+            code, _, err = self.run_cli(["scan", "--state-dir", str(state)])
+        finally:
+            os.chdir(original)
+        self.assertEqual(code, 1)
+        self.assertEqual(err, messages["scan"])
+        self.assertEqual(messages["scan"], messages["apply"])
+        self.assertEqual(messages["hub"], messages["apply"])
+        self.assertEqual([item.name for item in state.iterdir()], ["config.json"])
+
+    def test_a_relative_dash_hub_argument_is_recorded_as_an_absolute_path(self) -> None:
+        cwd = self.fx.tmp / "arg-hub-cwd"
+        write(cwd / "hubcwd" / "AGENTS.md", "# Hub\n")
+        original = os.getcwd()
+        os.chdir(cwd)
+        try:
+            code, out, err = self.run_cli(
+                [
+                    "scan", "--hub", "./hubcwd", "--scope", "hub",
+                    "--json", "--state-dir", str(self.fx.state),
+                ]
+            )
+        finally:
+            os.chdir(original)
+        self.assertEqual(code, 0, err)
+        hub = Path(json.loads(out)["hub"])
+        self.assertTrue(hub.is_absolute(), hub)
+        self.assertEqual(hub, (cwd / "hubcwd").resolve())
+
+
 class QuickStartContracts(ContractTestCase):
     """The README quick start, run in a home that has none of the conventional
     root directories: every step exits 0 in the documented order."""

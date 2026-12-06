@@ -154,11 +154,18 @@ def build_config(args: argparse.Namespace) -> ScanConfig:
     hub: Optional[Path] = None
     if args.hub:
         hub = Path(args.hub).expanduser()
+        if not hub.is_absolute():
+            # Absolute at the argument: a relative hub would answer to whatever the CWD is.
+            hub = hub.resolve()
     elif "hub" in local:
         raw_hub = local["hub"]
         if not isinstance(raw_hub, str) or not raw_hub.strip():
             raise ValueError(f"Guster config 'hub' must be a path string: {config_path}")
         hub = Path(raw_hub).expanduser()
+        if not hub.is_absolute():
+            raise ValueError(
+                f"Guster config 'hub' must be an absolute path: {raw_hub!r} in {config_path}"
+            )
     if hub is not None:
         if not hub.exists():
             raise ValueError(f"hub directory does not exist: {hub.resolve()}")
@@ -722,6 +729,11 @@ def cmd_hub(args: argparse.Namespace) -> int:
                 f"Guster config 'hub' must be a path string: {state_dir / 'config.json'}"
             )
         attached = Path(raw_hub).expanduser()
+        if not attached.is_absolute():
+            raise ValueError(
+                f"Guster config 'hub' must be an absolute path: {raw_hub!r} "
+                f"in {state_dir / 'config.json'}"
+            )
     if attached is None and not getattr(args, "path", None) and not getattr(args, "hub", None):
         if action == "status":
             if args.json:
