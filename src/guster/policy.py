@@ -11,6 +11,7 @@ from .discover import ScanConfig, STANDARD_AGENTS_SLOTS, in_scope_path, scope_ro
 from .layout import load_waivers, resolve_hub_layout
 from .util import (
     DATE_ONLY_RE,
+    GIT_NOT_FOUND,
     NOTE_DATE_KEYS,
     age_days,
     count_unread_row_items,
@@ -258,11 +259,13 @@ def run_policy(
     hub_layout = resolve_hub_layout(hub) if hub else {}
     artifacts = registry.get("artifacts", [])
     projects = registry.get("projects", [])
-    git_failures: List[str] = [
-        str(project.get("path") or project.get("id"))
+    git_failures: Dict[str, Dict[str, str]] = {
+        str(project.get("path") or project.get("id")): {
+            "ls-files": project.get("git_error") or "reason not recorded"
+        }
         for project in projects
         if project.get("git_state") == "error"
-    ]
+    }
     skills = registry.get("skills", [])
     scoped = scope_roots(config)
 
@@ -869,7 +872,7 @@ def _check_state_freshness(
     projects: List[Dict[str, Any]],
     hub: Optional[Path],
     hub_layout: Dict[str, Path],
-    git_failures: List[str],
+    git_failures: Dict[str, Dict[str, str]],
     stats: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
     """State freshness. Plans are state-plane documents too, even though their
@@ -879,7 +882,8 @@ def _check_state_freshness(
     each tier reported as its own freshness source.
     Owns stats keys: state_docs_total, state_docs_fresh,
     state_docs_fresh_declared, state_docs_fresh_from_git,
-    state_docs_fresh_from_mtime, git_probe_failures. Mutates git_failures."""
+    state_docs_fresh_from_mtime, git_probe_failures. Mutates git_failures, a
+    map of repository path to {git query: why it could not answer}."""
     findings: List[Dict[str, Any]] = []
     state_prefixes = ["handoff/", "register/", ".agents/plans/"]
     if hub_layout:
@@ -891,11 +895,12 @@ def _check_state_freshness(
         and any(item.get("rel", "").startswith(prefix) for prefix in state_prefixes)
     ]
     stats["state_docs_total"] = len(state_docs)
-    commit_dates = git_last_commit_dates(hub) if hub else {}
-    if commit_dates is None:
-        if str(hub) not in git_failures:
-            git_failures.append(str(hub))
-        commit_dates = {}
+    commit_dates: Dict[str, str] = {}
+    if hub:
+        commit_dates, log_error = git_last_commit_dates(hub)
+        if log_error is not None:
+            git_failures.setdefault(str(hub), {})["log"] = log_error
+            commit_dates = {}
     project_roots = {str(project["id"]): Path(project["path"]) for project in projects}
     project_commit_dates: Dict[str, Dict[str, str]] = {}
     stale_missing: List[str] = []
@@ -916,10 +921,9 @@ def _check_state_freshness(
             else:
                 key = str(project_root)
                 if key not in project_commit_dates:
-                    dates = git_last_commit_dates(project_root)
-                    if dates is None:
-                        if key not in git_failures:
-                            git_failures.append(key)
+                    dates, log_error = git_last_commit_dates(project_root)
+                    if log_error is not None:
+                        git_failures.setdefault(key, {})["log"] = log_error
                         dates = {}
                     project_commit_dates[key] = dates
                 verified = project_commit_dates[key].get(item.get("rel", ""), "")
@@ -973,18 +977,67 @@ def _check_state_freshness(
         )
     stats["git_probe_failures"] = len(git_failures)
     if git_failures:
-        findings.append(
-            finding(
-                "git-unavailable",
-                "high",
-                "Repository state could not be read",
-                git_failures[0],
-                f"{len(git_failures)} repository(ies) could not be queried; tracked state and commit dates are unknown.",
-                "Fix git access for these repositories and re-run; SIR and FRS do not count them as clean.",
-                {"count": len(git_failures), "repos": git_failures[:10]},
-            )
-        )
+        findings.append(_git_unavailable_finding(git_failures))
     return findings
+
+
+def _git_unavailable_finding(git_failures: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
+    """One `git-unavailable` finding for every repository git could not answer
+    for, keyed by path to {git query: why}. The message names each cause and
+    the queries it hit, and claims only the answers that are really missing:
+    tracked state where `ls-files` failed, commit dates where `log` did."""
+    repos = list(git_failures)
+    total = len(repos)
+    queries_by_reason: Dict[str, List[str]] = {}
+    for failures in git_failures.values():
+        for query, reason in failures.items():
+            queries = queries_by_reason.setdefault(reason, [])
+            if query not in queries:
+                queries.append(query)
+    causes = [
+        f"{reason} ({', '.join(f'git {query}' for query in queries)})"
+        for reason, queries in queries_by_reason.items()
+    ]
+    untracked = sum(1 for failures in git_failures.values() if "ls-files" in failures)
+    undated = sum(1 for failures in git_failures.values() if "log" in failures)
+    it = "it" if total == 1 else "them"
+    if untracked == total and undated == total:
+        unknown = f"Tracked state and commit dates are unknown for {it}."
+    elif untracked == total:
+        unknown = f"Tracked state is unknown for {it}."
+    elif untracked == 0 and undated == total:
+        unknown = (
+            "Its tracked files were read; only the commit dates are unknown."
+            if total == 1
+            else "Their tracked files were read; only the commit dates are unknown."
+        )
+    else:
+        unknown = f"Tracked state is unknown for {untracked} of them and commit dates for {undated}."
+    if GIT_NOT_FOUND in queries_by_reason:
+        action = "Install git or put it on PATH, then re-run"
+    else:
+        action = "Fix git access for these repositories and re-run"
+    note = (
+        f"SIR and FRS do not count {it} as clean."
+        if untracked
+        else f"SIR is unaffected; FRS falls back to file dates for {it}."
+    )
+    return finding(
+        "git-unavailable",
+        "high",
+        "Repository state could not be read",
+        repos[0],
+        f"{total} repositor{'y' if total == 1 else 'ies'} could not be queried: "
+        + "; ".join(causes)
+        + f". {unknown}",
+        f"{action}; {note}",
+        {
+            "count": total,
+            "repos": repos[:10],
+            "causes": causes,
+            "errors": {repo: dict(git_failures[repo]) for repo in repos[:10]},
+        },
+    )
 
 
 def _check_pointers(

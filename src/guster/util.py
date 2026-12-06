@@ -585,54 +585,65 @@ def find_git_roots(roots: Sequence[Path], max_depth: int = 5) -> List[Path]:
     return sorted(found, key=lambda item: str(item))
 
 
-def git_tracked(root: Path) -> Optional[Set[str]]:
-    """Tracked paths; None means git could not answer, never a silent empty set."""
-    if not (root / ".git").exists():
-        return set()
+GIT_NOT_FOUND = "git is not installed or not on PATH"
+
+
+def _run_git(root: Path, args: Sequence[str], timeout: int) -> Tuple[Optional[bytes], Optional[str], str]:
+    """(stdout, reason, stderr): git answered gives (stdout, None, stderr); a
+    query that could not run or exited non-zero gives (None, why, stderr)."""
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z"],
+            ["git", "-C", str(root), *args],
             check=False,
             capture_output=True,
-            timeout=10,
+            timeout=timeout,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except FileNotFoundError:
+        return None, GIT_NOT_FOUND, ""
+    except subprocess.TimeoutExpired:
+        return None, f"timed out after {timeout} seconds", ""
+    except OSError as exc:
+        return None, f"could not be started: {exc}", ""
+    stderr = result.stderr.decode("utf-8", errors="replace")
     if result.returncode != 0:
-        return None
+        detail = stderr.strip().splitlines()[0].strip() if stderr.strip() else ""
+        return None, f"exited with status {result.returncode}" + (f": {detail[:200]}" if detail else ""), stderr
+    return result.stdout, None, stderr
+
+
+def git_tracked(root: Path) -> Tuple[Optional[Set[str]], Optional[str]]:
+    """Tracked paths plus why git could not give them; a None set means git
+    could not answer, never a silent empty set."""
+    if not (root / ".git").exists():
+        return set(), None
+    output, error, _ = _run_git(root, ["ls-files", "-z"], timeout=10)
+    if output is None:
+        return None, error
     tracked: Set[str] = set()
-    for raw in result.stdout.split(b"\x00"):
+    for raw in output.split(b"\x00"):
         if not raw:
             continue
         tracked.add(raw.decode("utf-8", errors="replace"))
-    return tracked
+    return tracked, None
 
 
-def git_last_commit_dates(root: Path) -> Optional[Dict[str, str]]:
-    """Map repo-relative paths to the newest commit date; None when git failed."""
+def git_last_commit_dates(root: Path) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+    """Map repo-relative paths to the newest commit date, plus why git could not
+    give them; a None map means git failed, an empty one that there was nothing to read."""
     if not (root / ".git").exists():
-        return {}
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(root), "log", "--format=%x00%cI", "--name-only"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        if result.returncode == 128 and "does not have any commits yet" in (
-            result.stderr or ""
-        ):
+        return {}, None
+    output, error, stderr = _run_git(
+        root, ["log", "--format=%x00%cI", "--name-only"], timeout=30
+    )
+    if error is not None:
+        if "does not have any commits yet" in stderr:
             # A freshly `git init`-ed repo has no history to read: no dates,
             # not a git failure.
-            return {}
-        return None
+            return {}, None
+        return None, error
     dates: Dict[str, str] = {}
     current = ""
-    for line in result.stdout.splitlines():
+    for line in output.decode("utf-8", errors="replace").splitlines():
         if line.startswith("\x00"):
             current = line[1:].strip()
             continue
@@ -640,7 +651,7 @@ def git_last_commit_dates(root: Path) -> Optional[Dict[str, str]]:
         if not rel or not current:
             continue
         dates.setdefault(rel, current)
-    return dates
+    return dates, None
 
 
 NOTE_DATE_KEYS = ("updated", "date", "lastmod", "created")

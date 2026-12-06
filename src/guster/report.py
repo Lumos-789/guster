@@ -38,7 +38,7 @@ RULE_ACTION_HINTS = {
     "knowledge-stale": "re-verify and bump `updated`, or set status dormant/archived",
     "hub-manifest-missing": "point the hub config at a real hub (`guster hub init`)",
     "note-header-malformed": "fix note front-matter (type key + machine-readable date)",
-    "git-unavailable": "fix git access for the failing repositories",
+    "git-unavailable": "make git answer for the failing repositories (the finding names the cause)",
     "tmp-overdue": "archive or delete overdue files in .agents/tmp",
     "governance-overlap": "reduce competing frameworks to one primary document",
     "host-manifest-drift": "repair the missing or damaged manifest, or synchronize plugin manifest versions",

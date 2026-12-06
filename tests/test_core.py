@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -2231,7 +2232,7 @@ class DataAndConcurrencyTests(unittest.TestCase):
 
         project = self.make_project("fresh", "app", plan_text="# Plan\n")
         subprocess.run(["git", "init", "-q", str(project)], check=True)
-        self.assertEqual(git_last_commit_dates(project), {})
+        self.assertEqual(git_last_commit_dates(project), ({}, None))
         registry = scan(self.scan_config([project]))
         self.assertEqual(registry["projects"][0]["git_state"], "ok")
         policy = run_policy(registry, self.scan_config([project]))
@@ -2467,6 +2468,189 @@ class DataAndConcurrencyTests(unittest.TestCase):
             self.assertIn(str((agents / slot).resolve()), out)
         self.assertIn("Permission denied", out)
         self.assertIn("Restore read access", out)
+
+
+class GitProbeReasonTests(unittest.TestCase):
+    """Why git could not answer travels with the failure: `git-unavailable`
+    names the cause and claims only the answers that are really missing."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="guster-git-")).resolve()
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.project = self.tmp / "ws" / "app"
+        self.make_project(self.project, repository=True)
+
+    def tearDown(self) -> None:
+        import shutil
+
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def make_project(self, project: Path, repository: bool) -> None:
+        write(project / "AGENTS.md", "# App\n")
+        write(project / ".agents" / "README.md", "# Index\n")
+        # no declared date: the freshness ladder asks git for this document
+        write(project / ".agents" / "plans" / "plan.md", "# Plan\n")
+        write(project / ".env", "TOKEN=not-a-real-token\n")
+        if repository:
+            subprocess.run(["git", "init", "-q", str(project)], check=True)
+            git = ["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            subprocess.run(git + ["add", "-A"], check=True, capture_output=True)
+            subprocess.run(git + ["commit", "-qm", "init"], check=True, capture_output=True)
+        else:
+            (project / ".git").mkdir(parents=True)
+
+    def config(self, roots=None) -> ScanConfig:
+        return ScanConfig(
+            home=self.home,
+            hub=None,
+            roots=roots or [self.project],
+            state_dir=self.tmp / "state",
+            plugin_root=ROOT,
+            max_depth=3,
+            scope="project",
+        )
+
+    def run_with_git_shim(self, handler, work):
+        """`work()` with every git query routed through `handler`, which raises
+        or returns a replacement CompletedProcess; anything else runs for real."""
+        real_run = subprocess.run
+
+        def shim(args, **kwargs):
+            if list(args)[:1] == ["git"]:
+                replacement = handler(list(args), kwargs)
+                if replacement is not None:
+                    return replacement
+            return real_run(args, **kwargs)
+
+        with mock.patch("guster.util.subprocess.run", side_effect=shim):
+            return work()
+
+    def git_unavailable(self, policy) -> dict:
+        [finding] = [item for item in policy["findings"] if item["rule"] == "git-unavailable"]
+        return finding
+
+    def test_a_missing_git_binary_is_named_as_the_cause(self) -> None:
+        import errno
+
+        from guster.util import GIT_NOT_FOUND, git_last_commit_dates, git_tracked
+
+        def missing(args, kwargs):
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", "git")
+
+        def work():
+            registry = scan(self.config())
+            policy = run_policy(registry, self.config())
+            return registry, policy, git_tracked(self.project), git_last_commit_dates(self.project)
+
+        registry, policy, tracked, dates = self.run_with_git_shim(missing, work)
+        repo = str(self.project)
+        self.assertEqual(tracked, (None, GIT_NOT_FOUND))
+        self.assertEqual(dates, (None, GIT_NOT_FOUND))
+        project = registry["projects"][0]
+        self.assertEqual((project["git_state"], project["git_error"]), ("error", GIT_NOT_FOUND))
+        finding = self.git_unavailable(policy)
+        self.assertEqual((finding["severity"], finding["path"]), ("high", repo))
+        self.assertEqual(
+            finding["message"],
+            "1 repository could not be queried: git is not installed or not on PATH "
+            "(git ls-files, git log). Tracked state and commit dates are unknown for it.",
+        )
+        self.assertIn("Install git or put it on PATH, then re-run", finding["suggestion"])
+        self.assertEqual(
+            finding["evidence"],
+            {
+                "count": 1,
+                "repos": [repo],
+                "causes": [f"{GIT_NOT_FOUND} (git ls-files, git log)"],
+                "errors": {repo: {"ls-files": GIT_NOT_FOUND, "log": GIT_NOT_FOUND}},
+            },
+        )
+        self.assertEqual(policy["stats"]["git_probe_failures"], 1)
+        self.assertEqual(policy["stats"]["secret_tracking_unknown"], 1)
+
+    def test_a_timed_out_commit_log_does_not_claim_tracked_state_is_unknown(self) -> None:
+        from guster.util import git_last_commit_dates
+
+        def slow_log(args, kwargs):
+            if "log" in args:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        def work():
+            registry = scan(self.config())
+            policy = run_policy(registry, self.config())
+            return registry, policy, git_last_commit_dates(self.project)
+
+        registry, policy, dates = self.run_with_git_shim(slow_log, work)
+        repo = str(self.project)
+        self.assertEqual(dates, (None, "timed out after 30 seconds"))
+        project = registry["projects"][0]
+        self.assertEqual((project["git_state"], project["git_error"]), ("ok", None))
+        finding = self.git_unavailable(policy)
+        self.assertEqual(
+            finding["message"],
+            "1 repository could not be queried: timed out after 30 seconds (git log). "
+            "Its tracked files were read; only the commit dates are unknown.",
+        )
+        self.assertEqual(
+            finding["evidence"],
+            {
+                "count": 1,
+                "repos": [repo],
+                "causes": ["timed out after 30 seconds (git log)"],
+                "errors": {repo: {"log": "timed out after 30 seconds"}},
+            },
+        )
+        self.assertIn("SIR is unaffected; FRS falls back to file dates", finding["suggestion"])
+        # ls-files answered at scan time: the committed .env is still judged
+        self.assertIn("secret-in-git", {item["rule"] for item in policy["findings"]})
+        self.assertEqual(policy["stats"]["secret_tracking_unknown"], 0)
+        self.assertEqual(policy["stats"]["state_docs_fresh_from_mtime"], 1)
+
+    def test_a_failed_query_carries_the_exit_status_and_gits_own_reason(self) -> None:
+        project = self.tmp / "ws" / "fake"
+        self.make_project(project, repository=False)  # a .git directory that is no repository
+        config = self.config([project])
+        registry = scan(config)
+        policy = run_policy(registry, config)
+        git_says = subprocess.run(
+            ["git", "-C", str(project), "ls-files", "-z"], capture_output=True, check=False
+        )
+        reason = registry["projects"][0]["git_error"]
+        self.assertEqual(git_says.returncode, 128)
+        self.assertEqual(
+            reason,
+            "exited with status 128: " + git_says.stderr.decode("utf-8").strip().splitlines()[0],
+        )
+        finding = self.git_unavailable(policy)
+        self.assertEqual(finding["evidence"]["causes"], [f"{reason} (git ls-files, git log)"])
+        self.assertIn("Fix git access for these repositories and re-run", finding["suggestion"])
+
+    def test_a_path_git_prints_as_non_utf8_no_longer_stops_the_run(self) -> None:
+        def bad_bytes(args, kwargs):
+            if "log" in args:
+                return subprocess.CompletedProcess(
+                    args, 0, stdout=b"\x002026-01-01T00:00:00+00:00\n\xff\xfe.md\n", stderr=b""
+                )
+
+        out, err = io.StringIO(), io.StringIO()
+
+        def work():
+            with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    return cli.main(
+                        [
+                            "doctor", "--root", str(self.project), "--scope", "project",
+                            "--json", "--state-dir", str(self.tmp / "cli-state"),
+                        ]
+                    )
+
+        code = self.run_with_git_shim(bad_bytes, work)
+        # exit 3 is the committed .env; the run itself completes with one JSON document
+        self.assertEqual(code, 3, err.getvalue())
+        self.assertEqual(err.getvalue(), "")
+        findings = json.loads(out.getvalue())["findings"]
+        self.assertNotIn("git-unavailable", {item["rule"] for item in findings})
 
 
 class ReportPlanRegistryTests(unittest.TestCase):

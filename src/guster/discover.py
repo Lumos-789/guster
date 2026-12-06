@@ -273,12 +273,13 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
     used_ids: Set[str] = set()
     walk_errors: List[str] = []
     for root in sorted(project_roots, key=lambda item: str(item)):
-        tracked = git_tracked(root)
+        tracked, git_error = git_tracked(root)
         project_tracked[str(root)] = tracked
         project = scan_project(
             root=root,
             group=root.parent.name,
             tracked=tracked,
+            git_error=git_error,
             now=config.now,
             taken=used_ids,
             errors=walk_errors,
@@ -407,6 +408,7 @@ def scan_project(
     now: str,
     taken: Optional[Set[str]] = None,
     errors: Optional[List[str]] = None,
+    git_error: Optional[str] = None,
 ) -> Dict[str, Any]:
     agent_files = find_agent_files(root, max_depth=3, errors=errors)
     agents_dir = root / ".agents"
@@ -448,6 +450,7 @@ def scan_project(
         "last_scan": now,
         "container": False,
         "git_state": "ok" if tracked is not None else "error",
+        "git_error": git_error,
         "tracked_count": len(tracked) if tracked is not None else None,
     }
 
@@ -664,7 +667,7 @@ def scan_hub_knowledge(
     if not hub:
         return []
     records: List[Dict[str, Any]] = []
-    tracked = git_tracked(hub)
+    tracked, _ = git_tracked(hub)
     knowledge_index = index_texts.get("hub", "")
     layout = resolve_hub_layout(hub)
     knowledge_index_path = layout["knowledge"] / "README.md"
@@ -973,7 +976,7 @@ def scan_secret_files(
         if repo is not None:
             repo_key = str(repo)
             if repo_key not in tracked_sets:
-                tracked_sets[repo_key] = git_tracked(repo)
+                tracked_sets[repo_key], _ = git_tracked(repo)
             tracked_set = tracked_sets[repo_key]
             if tracked_set is None:
                 # Unknown is not "untracked": a failed git probe must stay visible.
