@@ -220,28 +220,29 @@ def ensure_state(config: ScanConfig) -> None:
     (config.state_dir / "backups").mkdir(parents=True, exist_ok=True)
 
 
-def load_previous_registry(config: ScanConfig) -> Optional[Dict[str, Any]]:
+def load_previous_registry(config: ScanConfig) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """The persisted machine table this scan replaces, captured before the new
-    registry overwrites it; unreadable content reads as None so run_policy's
-    own strict disk read (and its corrupt-baseline finding) stays in charge."""
+    registry overwrites it, plus the reason it could not be read. A corrupt
+    baseline reads as (None, reason): run_policy gets the reason separately,
+    because its own strict disk read would only find the file this run wrote."""
     data, error = load_json_strict(config.state_dir / "registry.json")
-    if error is not None or not isinstance(data, dict):
-        return None
-    return data
+    if error is not None:
+        return None, error
+    return (data if isinstance(data, dict) else None), None
 
 
 def do_scan(
     config: ScanConfig, write: bool = True
-) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[str]]:
     """Scan fresh; the second value is the pre-overwrite registry handed to
-    run_policy as the drift baseline."""
+    run_policy as the drift baseline, the third why it could not be read."""
     ensure_state(config)
     with state_lock(config.state_dir):
-        previous = load_previous_registry(config)
+        previous, baseline_error = load_previous_registry(config)
         registry = scan(config)
         if write:
             save_json(config.state_dir / "registry.json", registry)
-    return registry, previous
+    return registry, previous, baseline_error
 
 
 def registry_shape_error(data: Dict[str, Any]) -> Optional[str]:
@@ -285,8 +286,14 @@ def evaluate(
     registry: Dict[str, Any],
     config: ScanConfig,
     previous_registry: Optional[Dict[str, Any]] = None,
+    previous_error: Optional[str] = None,
 ) -> Dict[str, Any]:
-    policy_result = run_policy(registry, config, previous_registry=previous_registry)
+    policy_result = run_policy(
+        registry,
+        config,
+        previous_registry=previous_registry,
+        previous_registry_error=previous_error,
+    )
     metric_result = compute_metrics(registry, policy_result)
     return {"policy": policy_result, "metrics": metric_result}
 
@@ -372,7 +379,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     registry = load_registry(config)
     cached = registry is not None
     if registry is None:
-        registry, previous = do_scan(config, write=True)
+        registry, previous, _ = do_scan(config, write=True)
     policy_result: Optional[Dict[str, Any]] = None
     if cached:
         # The cached registry describes an earlier scan. Running policy against
@@ -415,7 +422,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_scan(args: argparse.Namespace) -> int:
     config = build_config(args)
-    registry, _ = do_scan(config, write=not args.no_write)
+    registry, _, _ = do_scan(config, write=not args.no_write)
     if args.json:
         print(json_dumps(registry))
     elif not args.quiet:
@@ -425,8 +432,10 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     config = build_config(args)
-    registry, previous = do_scan(config, write=not args.no_write)
-    result = evaluate(registry, config, previous_registry=previous)
+    registry, previous, baseline_error = do_scan(config, write=not args.no_write)
+    result = evaluate(
+        registry, config, previous_registry=previous, previous_error=baseline_error
+    )
     policy_result = result["policy"]
     if not args.no_write:
         write_findings(config, policy_result)
@@ -456,8 +465,10 @@ def metrics_reference_line(config: ScanConfig) -> str:
 
 def cmd_score(args: argparse.Namespace) -> int:
     config = build_config(args)
-    registry, previous = do_scan(config, write=not args.no_write)
-    result = evaluate(registry, config, previous_registry=previous)
+    registry, previous, baseline_error = do_scan(config, write=not args.no_write)
+    result = evaluate(
+        registry, config, previous_registry=previous, previous_error=baseline_error
+    )
     metric_result = result["metrics"]
     if not args.no_write:
         append_metric(config, metric_result)
@@ -472,7 +483,10 @@ def cmd_score(args: argparse.Namespace) -> int:
         print(json_dumps({"ok": False, "error": fail_reason, "metrics": metric_result}))
         return 2
     if args.json:
-        print(json_dumps(metric_result))
+        if args.trend:
+            print(json_dumps({**metric_result, "trend": trend_snapshots(config)}))
+        else:
+            print(json_dumps(metric_result))
     elif not args.quiet:
         chi = metric_result.get("chi")
         headline = f"Guster Context Health: {'n/a' if chi is None else chi} / 100"
@@ -492,31 +506,42 @@ def cmd_score(args: argparse.Namespace) -> int:
         print(f"registry: {config.state_dir / 'registry.json'}")
         print(f"metrics:  {config.state_dir / 'metrics.jsonl'}")
         print(metrics_reference_line(config))
-    if args.trend:
-        path = config.state_dir / "metrics.jsonl"
-        if path.is_file():
-            lines = path.read_text(encoding="utf-8").splitlines()[-10:]
+    if args.trend and not args.json:
+        if (config.state_dir / "metrics.jsonl").is_file():
             print("")
             print("Recent trend:")
-            for line in lines:
-                try:
-                    item = json.loads(line)
-                    chi = item.get("chi")
-                    print(f"  {item.get('at')}  CHI {'n/a' if chi is None else chi}")
-                except ValueError:
-                    continue
+            for item in trend_snapshots(config):
+                chi = item.get("chi")
+                print(f"  {item.get('at')}  CHI {'n/a' if chi is None else chi}")
     if fail_reason is not None:
         print(f"error: {fail_reason}", file=sys.stderr)
         return 2
     return 0
 
 
+def trend_snapshots(config: ScanConfig) -> List[Dict[str, Any]]:
+    """The newest ten persisted snapshots; a corrupt line is left out, as the
+    text trend has always done."""
+    path = config.state_dir / "metrics.jsonl"
+    if not path.is_file():
+        return []
+    snapshots: List[Dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines()[-10:]:
+        try:
+            snapshots.append(json.loads(line))
+        except ValueError:
+            continue
+    return snapshots
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """scan -> doctor -> score --trend in one pass; the exit code carries the
     doctor semantics (3 critical, 2 high, 0 clean)."""
     config = build_config(args)
-    registry, previous = do_scan(config, write=not args.no_write)
-    result = evaluate(registry, config, previous_registry=previous)
+    registry, previous, baseline_error = do_scan(config, write=not args.no_write)
+    result = evaluate(
+        registry, config, previous_registry=previous, previous_error=baseline_error
+    )
     policy_result = result["policy"]
     if not args.no_write:
         write_findings(config, policy_result)
@@ -550,8 +575,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if args.plan_action == "findings":
         config = build_config(args)
         ensure_state(config)
-        registry, previous = do_scan(config, write=True)
-        result = evaluate(registry, config, previous_registry=previous)
+        registry, previous, baseline_error = do_scan(config, write=True)
+        result = evaluate(
+            registry, config, previous_registry=previous, previous_error=baseline_error
+        )
         plan = plan_from_findings(result["policy"]["findings"])
         state_dir = config.state_dir
     elif args.plan_action == "move":
@@ -890,8 +917,8 @@ def cmd_zones(args: argparse.Namespace) -> int:
 
 def cmd_export(args: argparse.Namespace) -> int:
     config = build_config(args)
-    registry, previous = do_scan(config, write=True)
-    result = evaluate(registry, config, previous_registry=previous)
+    registry, previous, baseline_error = do_scan(config, write=True)
+    result = evaluate(registry, config, previous_registry=previous, previous_error=baseline_error)
     out = Path(args.out).expanduser() if args.out else config.state_dir / "context-health.md"
     if args.format == "json":
         out = out.with_suffix(".json")
@@ -916,7 +943,7 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 def cmd_credentials(args: argparse.Namespace) -> int:
     config = build_config(args)
-    registry, _ = do_scan(config, write=True)
+    registry, _, _ = do_scan(config, write=True)
     info = (registry.get("secrets") or {}).get("registry") or {}
     entries = info.get("entries") or []
     scopes: Dict[str, List[Dict[str, str]]] = {}

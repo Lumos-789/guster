@@ -1,7 +1,8 @@
 """Batch-1 apply/plan engine safety tests: C1 (schema-faithful load_plan),
 X2 (path boundaries, pointer refusal), X6 (plan id slug), backup collision,
 mkdir undo, findings expansion, C2 (absolute paths), H2 (pointer-free moves),
-U2 (init refuses a broken existing config)."""
+U2 (init refuses a broken existing config); symlinked moves come back as links
+on rollback."""
 
 from __future__ import annotations
 
@@ -396,6 +397,104 @@ class PlanApplySafetyTests(unittest.TestCase):
         residual = rollback([("mkdir", {"path": str(busy)})])
         self.assertEqual(residual, [str(busy)])
         self.assertTrue(busy.is_dir())
+
+    # ---- rollback of a moved symlink: the link comes back as a link --------
+
+    def symlink_workspace(self) -> Path:
+        workspace = self.tmp / "ws"
+        workspace.mkdir()
+        # The move that fails mid-plan: its content backup cannot follow a
+        # dangling link, so the plan is rolled back after the moves before it.
+        self.write(workspace / "mvsrc" / "a.txt", "a\n")
+        (workspace / "mvsrc" / "dangling").symlink_to(workspace / "nowhere")
+        self.state.mkdir(parents=True)
+        self.write(
+            self.state / "config.json",
+            json.dumps({"version": 1, "roots": [str(workspace)]}),
+        )
+        return workspace
+
+    def failing_moves(self, workspace: Path, first: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return first + [{"kind": "move", "src": str(workspace / "mvsrc"), "dst": str(workspace / "mvdst")}]
+
+    def test_rollback_restores_a_moved_symlinked_directory_and_the_earlier_ops(self) -> None:
+        workspace = self.symlink_workspace()
+        realdir = workspace / "realdir"
+        self.write(realdir / "keep.txt", "keep\n")
+        linked = workspace / "linked"
+        linked.symlink_to(realdir, target_is_directory=True)
+        moved = workspace / "moved"
+        self.write(workspace / "X.md", "original")
+        path = self.plan_file(
+            "symlink-dir-rollback.json",
+            self.failing_moves(
+                workspace,
+                [
+                    {"kind": "write", "path": str(workspace / "X.md"), "content": "REWRITTEN"},
+                    {"kind": "move", "src": str(linked), "dst": str(moved)},
+                ],
+            ),
+        )
+        code, _, err = self.run_cli(["apply", str(path), "--yes", "--state-dir", str(self.state)])
+        self.assertEqual(code, 1)
+        self.assertIn("apply failed and was rolled back", err)
+        self.assertNotIn("rollback also failed", err)
+        self.assertEqual((workspace / "X.md").read_text(encoding="utf-8"), "original")
+        self.assertTrue(linked.is_symlink())
+        self.assertEqual(os.readlink(linked), str(realdir))
+        self.assertFalse(os.path.lexists(moved))
+        self.assertEqual((realdir / "keep.txt").read_text(encoding="utf-8"), "keep\n")
+        self.assertTrue((workspace / "mvsrc" / "a.txt").is_file())
+        self.assertFalse(os.path.lexists(workspace / "mvdst"))
+
+    def test_rollback_restores_a_moved_symlinked_file_as_a_link(self) -> None:
+        workspace = self.symlink_workspace()
+        target = workspace / "target.md"
+        self.write(target, "payload\n")
+        link = workspace / "link.md"
+        link.symlink_to(target)
+        moved = workspace / "moved.md"
+        path = self.plan_file(
+            "symlink-file-rollback.json",
+            self.failing_moves(workspace, [{"kind": "move", "src": str(link), "dst": str(moved)}]),
+        )
+        code, _, err = self.run_cli(["apply", str(path), "--yes", "--state-dir", str(self.state)])
+        self.assertEqual(code, 1)
+        self.assertIn("apply failed and was rolled back", err)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(target))
+        self.assertFalse(os.path.lexists(moved))
+        self.assertEqual(target.read_text(encoding="utf-8"), "payload\n")
+
+    def test_rollback_closes_a_move_that_stopped_between_its_two_links(self) -> None:
+        workspace = self.symlink_workspace()
+        realdir = workspace / "realdir"
+        self.write(realdir / "keep.txt", "keep\n")
+        linked = workspace / "linked"
+        linked.symlink_to(realdir, target_is_directory=True)
+        moved = workspace / "moved"
+
+        def stranded_move(src: str, dst: str) -> None:
+            os.symlink(os.readlink(src), dst)
+            raise OSError("source link could not be removed")
+
+        plan = {
+            "version": 1,
+            "id": "stranded-move",
+            "created_at": "2026-12-06T20:00:00+08:00",
+            "title": "stranded move",
+            "notes": "",
+            "operations": [{"kind": "move", "src": str(linked), "dst": str(moved)}],
+        }
+        with self.isolated_home():
+            with mock.patch("guster.executor.shutil.move", side_effect=stranded_move):
+                with self.assertRaises(ApplyError) as caught:
+                    apply_plan(plan, self.state, dry_run=False, yes=True)
+        self.assertIn("rolled back", str(caught.exception))
+        self.assertNotIn("rollback also failed", str(caught.exception))
+        self.assertTrue(linked.is_symlink())
+        self.assertEqual(os.readlink(linked), str(realdir))
+        self.assertFalse(os.path.lexists(moved))
 
     # ---- findings plan: one manual op per evidence example -------------------
 

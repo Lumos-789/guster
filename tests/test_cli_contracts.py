@@ -306,6 +306,40 @@ class JsonEnvelopeContracts(ContractTestCase):
         data = json.loads(out)
         self.assertIn("chi", data)
 
+    def test_score_json_with_trend_stays_one_json_object(self) -> None:
+        argv = [
+            "score", "--root", str(self.fx.workspace), "--hub", str(self.fx.hub),
+            "--json", "--state-dir", str(self.fx.state),
+        ]
+        code, out, err = self.run_cli(argv)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("trend", json.loads(out))
+        # each run appends its own snapshot, so the trend grows by one per run
+        for snapshots in (2, 3):
+            code, out, err = self.run_cli(argv + ["--trend"])
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("Recent trend", out)
+            data = json.loads(out)
+            self.assertIn("chi", data)
+            self.assertEqual([item["chi"] for item in data["trend"]], [data["chi"]] * snapshots)
+            self.assertEqual(data["trend"][-1]["at"], data["generated_at"])
+
+    def test_score_json_trend_keeps_the_last_ten_snapshots_and_skips_a_corrupt_line(self) -> None:
+        state = self.fx.tmp / "trend-state"
+        lines = [json.dumps({"at": f"2026-12-0{index % 9 + 1}T00:00:00+08:00", "chi": index}) for index in range(12)]
+        # thirteen lines: the first two fall outside the window, the corrupt one sits inside it
+        write(state / "metrics.jsonl", "\n".join(lines[:8] + ["not json"] + lines[8:]) + "\n")
+        code, out, err = self.run_cli(
+            [
+                "score", "--root", str(self.fx.workspace), "--hub", str(self.fx.hub),
+                "--no-write", "--json", "--trend", "--state-dir", str(state),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            [item["chi"] for item in json.loads(out)["trend"]], [3, 4, 5, 6, 7, 8, 9, 10, 11]
+        )
+
     def test_check_json_carries_policy_and_metrics(self) -> None:
         code, out, err = self.run_cli(
             [
@@ -428,8 +462,8 @@ class MetricsReferenceContracts(ContractTestCase):
 
 class PreviousRegistryContracts(ContractTestCase):
     """The drift baseline: the old registry is read before the scan replaces
-    it; unreadable baselines read as None so run_policy's own strict disk read
-    (and its corrupt-baseline finding) stays in charge."""
+    it, and the reason it could not be read travels with it — run_policy's own
+    strict disk read would only find the file the write path has just written."""
 
     def _config(self) -> ScanConfig:
         return ScanConfig(
@@ -438,21 +472,26 @@ class PreviousRegistryContracts(ContractTestCase):
         )
 
     def test_missing_baseline_reads_as_none(self) -> None:
-        self.assertIsNone(cli.load_previous_registry(self._config()))
+        self.assertEqual(cli.load_previous_registry(self._config()), (None, None))
 
     def test_valid_baseline_is_returned_as_is(self) -> None:
         config = self._config()
         write(config.state_dir / "registry.json", '{"version": 1, "projects": []}')
         self.assertEqual(
-            cli.load_previous_registry(config), {"version": 1, "projects": []}
+            cli.load_previous_registry(config), ({"version": 1, "projects": []}, None)
         )
 
-    def test_unreadable_baselines_read_as_none(self) -> None:
-        for payload in ("{broken", "[]"):
-            with self.subTest(payload=payload):
-                config = self._config()
-                write(config.state_dir / "registry.json", payload)
-                self.assertIsNone(cli.load_previous_registry(config))
+    def test_unreadable_baselines_carry_their_reason(self) -> None:
+        config = self._config()
+        write(config.state_dir / "registry.json", "{broken")
+        previous, error = cli.load_previous_registry(config)
+        self.assertIsNone(previous)
+        self.assertIn("Expecting property name", error)
+
+    def test_a_non_object_baseline_reads_as_none_without_an_error(self) -> None:
+        config = self._config()
+        write(config.state_dir / "registry.json", "[]")
+        self.assertEqual(cli.load_previous_registry(config), (None, None))
 
     def test_corrupt_baseline_surfaces_as_a_finding_not_a_traceback(self) -> None:
         state = self.fx.tmp / "corrupt-state"
@@ -469,6 +508,32 @@ class PreviousRegistryContracts(ContractTestCase):
             any(item["rule"] == "registry-drift" and "corrupt" in item["title"] for item in policy["findings"]),
             policy["findings"],
         )
+
+    def test_corrupt_baseline_is_a_finding_on_the_write_path_too(self) -> None:
+        state = self.fx.tmp / "corrupt-write-state"
+        machine = ["--root", str(self.fx.workspace), "--scope", "machine", "--state-dir", str(state)]
+        self.run_cli(["scan", *machine])
+        for command in ("doctor", "check"):
+            with self.subTest(command=command):
+                write(state / "registry.json", "{broken")
+                code, out, err = self.run_cli([command, *machine, "--json"])
+                self.assertIn(code, (0, 2, 3))
+                self.assertEqual(err, "")
+                data = json.loads(out)
+                findings = data["findings"] if command == "doctor" else data["policy"]["findings"]
+                baseline = [
+                    item for item in findings
+                    if item["rule"] == "registry-drift" and "corrupt" in item["title"]
+                ]
+                self.assertEqual(len(baseline), 1)
+                self.assertEqual(baseline[0]["severity"], "medium")
+                # the fresh table still replaces the corrupt one ...
+                self.assertEqual(json.loads((state / "registry.json").read_text(encoding="utf-8"))["version"], 1)
+                # ... so the next run, comparing against it, is quiet
+                code, out, err = self.run_cli([command, *machine, "--json"])
+                data = json.loads(out)
+                findings = data["findings"] if command == "doctor" else data["policy"]["findings"]
+                self.assertFalse([item for item in findings if "corrupt" in item["title"]], findings)
 
 
 class InitCompletesARootlessConfigContracts(ContractTestCase):

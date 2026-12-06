@@ -227,13 +227,6 @@ def json_dumps(data: Any, pretty: bool = True) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2 if pretty else None, sort_keys=False)
 
 
-def load_json(path: Path, default: Any = None) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return default
-
-
 def load_json_strict(path: Path) -> Tuple[Any, Optional[str]]:
     """Value and error apart: absent is (None, None), corrupt is (None, reason).
 
@@ -485,6 +478,21 @@ def has_top_level_row_keys(text: str) -> bool:
     """Column-0 `id:`/`name:` mapping keys — the flat-map mistake behind a
     register table that parsed zero `- id:` rows."""
     return _TOP_ROW_KEY_LINE.search(text) is not None
+
+
+_ROW_SHAPED_ITEM = re.compile(
+    r"^( *)-[ \t]+([\"']?)([A-Za-z_][A-Za-z0-9_-]*)\2[ \t]*:(?=[ \t]|$)", re.MULTILINE
+)
+
+
+def count_unread_row_items(text: str) -> int:
+    """`- key: ...` list items that parse_register_rows never turns into rows:
+    indented past two spaces, or opening with a key other than an unquoted `id`."""
+    return sum(
+        1
+        for match in _ROW_SHAPED_ITEM.finditer(text)
+        if len(match.group(1)) > 2 or match.group(2) or match.group(3) != "id"
+    )
 
 
 def first_heading(text: str, fallback: str = "") -> str:

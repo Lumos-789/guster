@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -296,7 +297,17 @@ def apply_plan(
                 # first, then removes the parents it leaves empty.
                 for fresh in reversed(created):
                     undo.append(("mkdir", {"path": str(fresh)}))
-                undo.append(("move", {"src": str(src), "dst": str(dst), "backup": str(backup)}))
+                undo.append(
+                    (
+                        "move",
+                        {
+                            "src": str(src),
+                            "dst": str(dst),
+                            "backup": str(backup),
+                            "symlink": os.readlink(src) if src.is_symlink() else None,
+                        },
+                    )
+                )
                 shutil.move(str(src), str(dst))
                 applied += 1
             elif kind == "write":
@@ -364,12 +375,21 @@ def rollback(undo: List[Tuple[str, Dict[str, Any]]]) -> List[str]:
             src = Path(payload["src"])
             dst = Path(payload["dst"])
             backup = Path(payload["backup"])
-            if dst.exists():
+            if dst.is_symlink():
+                dst.unlink()
+            elif dst.exists():
                 if dst.is_dir():
                     shutil.rmtree(dst)
                 else:
                     dst.unlink()
-            if backup.is_dir():
+            link_target = payload.get("symlink")
+            if link_target is not None:
+                # A cross-device move creates the destination link before it
+                # removes the source: a failure in between leaves the source link.
+                if not (src.is_symlink() and os.readlink(src) == link_target):
+                    src.parent.mkdir(parents=True, exist_ok=True)
+                    os.symlink(link_target, src)
+            elif backup.is_dir():
                 shutil.copytree(backup, src, dirs_exist_ok=True)
             elif backup.exists():
                 src.parent.mkdir(parents=True, exist_ok=True)

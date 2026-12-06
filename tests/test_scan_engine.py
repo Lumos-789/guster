@@ -366,6 +366,140 @@ class PluginManifestTests(ScanEngineSandbox):
         self.assertEqual(len(disagree), 1)
         self.assertIsNone(disagree[0]["evidence"]["versions"]["codex"])
 
+    def test_a_damaged_manifest_is_a_high_finding_naming_the_file(self) -> None:
+        damages = (
+            ("bad json", "{broken", "Expecting property name"),
+            ("not an object", "[1, 2, 3]", "not a JSON object"),
+            ("no version", "{}", "declares no version"),
+            ("empty version", '{"name": "guster", "version": "  "}\n', "declares no version"),
+            ("non-string version", '{"name": "guster", "version": ["0.9.4"]}\n', "declares no version"),
+            ("not utf-8", b"\xff\xfe{\x00", "can't decode"),
+        )
+        for label, payload, reason in damages:
+            with self.subTest(damage=label):
+                plugins = self.make_plugin_root()
+                damaged = plugins / ".codex-plugin" / "plugin.json"
+                if isinstance(payload, bytes):
+                    damaged.write_bytes(payload)
+                else:
+                    write(damaged, payload)
+                with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+                    registry = scan(self.config(plugins))
+                    result = run_policy(registry, self.config(plugins))
+                own = [
+                    f
+                    for f in result["findings"]
+                    if f["rule"] == "host-manifest-drift" and f["path"] == str(damaged)
+                ]
+                self.assertEqual(len(own), 1, result["findings"])
+                self.assertEqual(own[0]["severity"], "high")
+                self.assertEqual(own[0]["title"], "Plugin manifest is unusable")
+                self.assertIn(str(damaged), own[0]["message"])
+                self.assertIn(reason, own[0]["message"])
+                self.assertEqual(own[0]["evidence"]["key"], "codex")
+                self.assertIn(reason, own[0]["evidence"]["reason"])
+                disagree = [
+                    f for f in result["findings"]
+                    if f["title"] == "Plugin manifests disagree on version"
+                ]
+                self.assertEqual(len(disagree), 1)
+                self.assertIsNone(disagree[0]["evidence"]["versions"]["codex"])
+                self.assertEqual(
+                    list(disagree[0]["evidence"]["versions"]), ["codex", "zcode", "package"]
+                )
+
+    def test_three_damaged_manifests_stay_red_without_a_version_to_disagree_with(self) -> None:
+        plugins = self.make_plugin_root()
+        for rel, payload in (
+            (".codex-plugin/plugin.json", "{broken"),
+            (".zcode-plugin/plugin.json", "[]"),
+            ("package.json", "{}"),
+        ):
+            write(plugins / rel, payload)
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            registry = scan(self.config(plugins))
+            result = run_policy(registry, self.config(plugins))
+        drift = [f for f in result["findings"] if f["rule"] == "host-manifest-drift"]
+        codex, zcode = plugins / ".codex-plugin/plugin.json", plugins / ".zcode-plugin/plugin.json"
+        self.assertEqual(
+            sorted((f["path"], f["evidence"]["reason"]) for f in drift),
+            [
+                (str(codex), "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
+                (str(zcode), "not a JSON object"),
+                (str(plugins / "package.json"), "declares no version"),
+            ],
+        )
+        self.assertEqual({f["severity"] for f in drift}, {"high"})
+
+
+class HubRootEntryPointerTests(ScanEngineSandbox):
+    """The hub's own AGENTS.md and README.md are entry documents: their pointers
+    are checked like the knowledge index's, in hub scope and machine scope."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.hub = self.tmp / "hub"
+        init_hub(self.hub, self.state, yes=True, dry_run=False)
+
+    def doctor(self, scope: str):
+        argv = ["doctor", "--json", "--scope", scope, "--state-dir", str(self.state)]
+        if scope == "hub":
+            argv += ["--hub", str(self.hub)]
+        else:
+            argv += ["--root", str(self.ws), "--hub", str(self.hub)]
+        return self.run_cli(argv)
+
+    def assert_broken_entry(self, name: str, pointer: str) -> None:
+        expected = str((self.hub / name).resolve())
+        for scope in ("hub", "machine"):
+            with self.subTest(scope=scope):
+                code, out, err = self.doctor(scope)
+                self.assertEqual(code, 2, err)
+                result = json.loads(out)
+                broken = [f for f in result["findings"] if f["rule"] == "broken-pointer"]
+                self.assertEqual([f["path"] for f in broken], [expected])
+                self.assertEqual(broken[0]["severity"], "high")
+                self.assertEqual(broken[0]["evidence"], {"pointers": [pointer]})
+                self.assertEqual(result["stats"]["broken_pointers"], 1)
+
+    def test_a_fresh_scaffold_reports_no_entry_pointer(self) -> None:
+        for scope in ("hub", "machine"):
+            with self.subTest(scope=scope):
+                code, out, err = self.doctor(scope)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(out)["findings"], [])
+
+    def test_a_broken_pointer_in_the_hub_agents_md_is_reported(self) -> None:
+        write(self.hub / "AGENTS.md", "# Hub\n\n- Missing: [`knowledge/nowhere.md`](knowledge/nowhere.md)\n")
+        self.assert_broken_entry("AGENTS.md", "knowledge/nowhere.md")
+
+    def test_a_broken_pointer_in_the_hub_readme_is_reported(self) -> None:
+        write(self.hub / "README.md", "# Guster Hub\n\nSee [tools](tools/nope.md).\n")
+        self.assert_broken_entry("README.md", "tools/nope.md")
+
+    def test_a_naked_path_in_the_hub_agents_md_is_reported(self) -> None:
+        write(self.hub / "AGENTS.md", "# Hub\n\nSee knowledge/general/nowhere.md for details.\n")
+        code, out, err = self.doctor("hub")
+        self.assertEqual(code, 0, err)  # naked-pointer is medium: reported, not red
+        result = json.loads(out)
+        self.assertEqual(
+            [(f["rule"], f["path"]) for f in result["findings"]],
+            [("naked-pointer", str((self.hub / "AGENTS.md").resolve()))],
+        )
+        self.assertEqual(result["findings"][0]["evidence"], {"paths": ["knowledge/general/nowhere.md"]})
+
+    def test_the_hub_entries_are_registered_as_instruction_artifacts(self) -> None:
+        code, out, err = self.run_cli(
+            ["scan", "--json", "--scope", "hub", "--hub", str(self.hub), "--state-dir", str(self.state)]
+        )
+        self.assertEqual(code, 0, err)
+        entries = {
+            item["rel"]: item["kind"]
+            for item in json.loads(out)["artifacts"]
+            if item["rel"] in {"AGENTS.md", "README.md"}
+        }
+        self.assertEqual(entries, {"AGENTS.md": "instruction", "README.md": "instruction"})
+
 
 class ExternalHubSectionScopeTests(ScanEngineSandbox):
     """A hub section declared outside the hub directory is still hub scope:

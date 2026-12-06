@@ -51,7 +51,62 @@
   out; the `roots` bullet describes the rootless-config completion; the health
   model names `scan-incomplete`; the Lite Hub section says hub scope includes
   external sections; the safety section mentions the front-matter filter.
-- Verified on Python 3.9.6 and 3.14 (315 tests each), plus the two node tests.
+- **Rollback restores a moved symbolic link as a link.** When a plan moved a
+  symbolic link and a later operation failed, the rollback treated the moved
+  link as the directory it pointed to and called `rmtree` on it, which refuses
+  a symlink. The rollback stopped there: an earlier `write` stayed rewritten
+  and the link stayed moved, with a "rollback also failed" error. A move now
+  records that its source is a link and where it points; undo removes the
+  moved link and recreates the source as a link. Moving a regular file or
+  directory is unchanged.
+- **register rows the reader skips are reported.** A register whose rows were
+  indented by more than two spaces, or whose rows opened with a key other
+  than `id`, parsed as zero rows without a word: `doctor` reported nothing,
+  `scan` counted no registered project and `hub validate` said OK. A table
+  that parses zero rows while containing such list items is now a `medium`
+  `registry-format` finding that says how many items were not read and the
+  expected shape. The reader is unchanged, and a header-only table stays
+  quiet.
+- **The hub's own `AGENTS.md` and `README.md` join the pointer check.** Both
+  say that `guster doctor` verifies their paths, but the hub scan never
+  registered them: a broken link in `<hub>/AGENTS.md` was not reported, while
+  the same link in `knowledge/README.md` raised `broken-pointer`. They are now
+  instruction artifacts like the knowledge index, in hub scope and in the
+  machine-wide run. A hub whose root entry documents carry broken paths
+  reports them from this version on.
+- **A quoted date counts as declared.** `verified_at: "2026-12-05"` and the
+  scaffolded register's own `updated: '2026-12-05'` were not recognized as a
+  date declaration, so such a document fell through to the git date or mtime
+  and could be reported stale. A single or double quote between the colon and
+  the date is accepted.
+- **`score --json --trend` prints one JSON document.** `--trend` appended its
+  text block after the metrics object, so the output could not be parsed as
+  JSON. With `--json` the last ten snapshots are the `trend` field of the
+  metrics object. The text output is unchanged.
+- **A corrupt registry baseline is reported by the run that replaces it.**
+  The commands that evaluate findings (`doctor`, `check`, `score`, `export`
+  and `plan findings`) rewrite `registry.json` before the policy runs, and the
+  policy then read that fresh file as its baseline, so "Machine registry
+  baseline is corrupt" appeared under `--no-write` only. The read failure is
+  now captured before the overwrite and reported on the write path as the
+  same finding; the file is still rewritten. `status` keeps its
+  warning-and-rescan behaviour.
+- **A damaged plugin manifest is a finding, not a pass.** The plugin
+  self-check read each manifest with read and parse errors swallowed. A
+  manifest that was invalid JSON, not a JSON object or without a `version` was
+  left out of the version comparison, so `doctor` stayed at exit 0 while a
+  deleted manifest was two `high` findings. Such a manifest is now one `high`
+  `host-manifest-drift` finding that names the file and the reason, and it
+  counts as no version in the comparison. Each manifest record in
+  `registry.json` carries an `error` field, `null` when the file was read.
+- Docs: the Lite Hub section, the hub skill and the guster skill's scope table
+  say the hub's own entry documents are pointer-checked; the health model says
+  a quoted date counts; the commands table says where `--trend` goes under
+  `--json`; the safety section says a corrupt registry is reported by the run
+  that replaces it; the plugin hosts section says what the manifest self-check
+  reports; the format spec's CTX-04 accepts quoted values and CTX-10 names the
+  row shapes that raise `registry-format`.
+- Verified on Python 3.9.6 and 3.14 (332 tests each), plus the two node tests.
 
 ## 0.9.7 — 2026-11-26
 

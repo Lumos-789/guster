@@ -1086,6 +1086,15 @@ class GusterCoreTests(unittest.TestCase):
             extract_verified_date("# Doc\n\n**最后更新**: 2026-02-01\n"), "2026-02-01"
         )
 
+    def test_verified_date_accepts_single_and_double_quoted_values(self) -> None:
+        for quoted in ("'2026-12-05'", '"2026-12-05"'):
+            with self.subTest(quoted=quoted):
+                self.assertEqual(extract_verified_date(f"# Doc\n\nupdated: {quoted}\n"), "2026-12-05")
+                self.assertEqual(extract_verified_date(f"# Doc\n\nverified_at: {quoted}\n"), "2026-12-05")
+                self.assertEqual(
+                    extract_verified_date(f"# Doc\n\n**最后更新**: {quoted}\n"), "2026-12-05"
+                )
+
     def test_directory_pointers_are_checked(self) -> None:
         self.assertEqual(extract_pointers("见 `knowledge/general/`"), ["knowledge/general/"])
 
@@ -2283,6 +2292,25 @@ class DataAndConcurrencyTests(unittest.TestCase):
         info = validate_hub(hub)
         self.assertFalse(any("no updated date" in item for item in info["errors"]), info["errors"])
 
+    def test_the_quoted_register_date_counts_as_declared_freshness(self):
+        import time
+
+        hub = self.tmp / "quoted-hub"
+        init_hub(hub, self.tmp / "quoted-state", yes=True, dry_run=False)
+        register = hub / "register" / "projects.yaml"
+        self.assertIn("updated: '", register.read_text(encoding="utf-8"))
+        old = time.time() - 200 * 86400
+        os.utime(register, (old, old))
+        config = ScanConfig(
+            home=self.home, hub=hub, roots=[], state_dir=self.tmp / "quoted-cfg",
+            plugin_root=ROOT, max_depth=3, scope="hub",
+        )
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            policy = run_policy(scan(config), config)
+        self.assertEqual(policy["stats"]["state_docs_fresh_declared"], 1)
+        self.assertEqual(policy["stats"]["state_docs_fresh_from_mtime"], 0)
+        self.assertFalse([item for item in policy["findings"] if item["rule"] == "stale-state"])
+
     def test_frontmatter_updated_key_counts_as_declared(self):
         from guster.discover import artifact_record
 
@@ -3407,6 +3435,45 @@ class KnowledgeV1ContractTests(unittest.TestCase):
         fmt = [f for f in policy["findings"] if f["rule"] == "registry-format"]
         self.assertEqual(len(fmt), 1)
         self.assertIn("no project rows parsed", str(fmt[0]["message"]))
+
+    def test_register_rows_the_reader_skips_are_reported_not_counted_as_none(self) -> None:
+        from guster.util import count_unread_row_items
+
+        hub = self.make_hub("skipped-rows-hub")
+        register = hub / "register" / "projects.yaml"
+        config = self.config(hub)
+        header = "schema: register/v1\nkind: projects\nupdated: '2026-11-19'\n"
+        bodies = {
+            "indented past two spaces": (
+                "projects:\n    - id: app\n      status: active\n      as_of: '2026-11-19'\n"
+                "      spec:\n        path: ./\n"
+            ),
+            "first key is not id": (
+                "projects:\n  - name: App\n    id: app\n    status: active\n"
+                "    as_of: '2026-11-19'\n    spec:\n      path: ./\n"
+            ),
+        }
+        for label, body in bodies.items():
+            with self.subTest(shape=label):
+                register.write_text(header + body, encoding="utf-8")
+                policy = run_policy(scan(config), config)
+                self.assertEqual(policy["stats"]["registry_rows"], 0)
+                self.assertEqual(policy["stats"]["registry_format_bad"], 1)
+                fmt = [f for f in policy["findings"] if f["rule"] == "registry-format"]
+                self.assertEqual(len(fmt), 1)
+                self.assertEqual(fmt[0]["severity"], "medium")
+                self.assertIn("1 list item(s) were not read as project rows", fmt[0]["message"])
+                self.assertIn("indented 0-2 spaces", fmt[0]["message"])
+
+        for label, text in {
+            "header only": header,
+            "two-space row": "projects:\n  - id: app\n",
+            "zero-indent row": "- id: app\n",
+            "block list inside a row": "projects:\n  - id: app\n    aliases:\n      - a\n",
+            "commented example": "# projects:\n# - id: example\n",
+        }.items():
+            with self.subTest(quiet=label):
+                self.assertEqual(count_unread_row_items(text), 0)
 
     def test_register_sibling_table_with_a_foreign_kind_is_info(self) -> None:
         hub = self.make_hub("sibling-hub")

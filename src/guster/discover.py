@@ -18,7 +18,7 @@ from .util import (
     is_indexed,
     is_under,
     iter_files,
-    load_json,
+    load_json_strict,
     now_iso,
     parse_frontmatter,
     parse_register_rows,
@@ -674,6 +674,12 @@ def scan_hub_knowledge(
                 knowledge_index_path, "instruction", "instruction", "project", None, None, tracked, hub
             )
         )
+    for name in ("AGENTS.md", "README.md"):
+        entry = hub / name
+        if entry.is_file():
+            records.append(
+                artifact_record(entry, "instruction", "instruction", "project", None, None, tracked, hub)
+            )
     default_suffixes = {".md", ".json", ".yaml", ".yml"}
     groups: List[Tuple[Path, str, str, str, bool, Set[str]]] = []
     # Knowledge subzones are discovered, not enumerated: every first-level
@@ -1113,12 +1119,18 @@ def scan_plugin_manifests(plugin_root: Optional[Path]) -> Dict[str, Any]:
         ("package", "package.json"),
     ):
         path = plugin_root / rel
-        data = load_json(path, {})
+        try:
+            data, error = load_json_strict(path)
+        except UnicodeDecodeError as exc:
+            data, error = None, str(exc)
+        if error is None and data is not None and not isinstance(data, dict):
+            error = "not a JSON object"
         manifests[label] = {
             "path": str(path),
             "exists": path.is_file(),
             "version": data.get("version") if isinstance(data, dict) else None,
             "name": data.get("name") if isinstance(data, dict) else None,
+            "error": error,
         }
     return manifests
 

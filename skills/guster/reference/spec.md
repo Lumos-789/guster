@@ -32,7 +32,7 @@ that writes the document.
 | CTX-01 | `AGENTS.md` is the instruction file; nested ones narrow, never contradict. Budgets: hub ≤50 lines, user entry ≤150 lines, resident total ≤20 KB. | `resident-budget` |
 | CTX-02 | Every knowledge scope has a README index in llms.txt shape; every knowledge file appears there verbatim, as `- [title](path): one-line description`; an equivalent two-column markdown table (backticked path + topic) is accepted. An index that names nothing is empty. | `orphan-knowledge` |
 | CTX-03 | Any file path in an instruction or index document is machine-verifiable: a markdown link or inline code, never naked in prose. A pointer also states when to read the target. | `broken-pointer`, `naked-pointer` |
-| CTX-04 | State documents carry a machine-readable date. The canonical key is `verified_at: YYYY-MM-DD`; the Chinese prose keys (`最后更新`/`更新时间`/`更新于`/`最近核实`/`最后核实`/`已核实`) and the English prose keys (`Last updated:`/`updated:`) are accepted equivalents within the first 40 lines, as is a date that opens the filename. Without a declared date the ladder falls back to the repository's last git commit, then to file mtime; no signal at all means stale. | `stale-state` |
+| CTX-04 | State documents carry a machine-readable date. The canonical key is `verified_at: YYYY-MM-DD`; the Chinese prose keys (`最后更新`/`更新时间`/`更新于`/`最近核实`/`最后核实`/`已核实`) and the English prose keys (`Last updated:`/`updated:`) are accepted equivalents within the first 40 lines, with or without quotes around the value, as is a date that opens the filename. Without a declared date the ladder falls back to the repository's last git commit, then to file mtime; no signal at all means stale. | `stale-state` |
 | CTX-05 | `.agents/` has exactly the six slots — `plans/`, `wiki/`, `evidence/`, `skills/`, `tmp/`, `archive/` — plus `README.md`/`AGENTS.md`. Task bundles live in a slot, never at the top level. | `misplaced-artifact` |
 | CTX-06 | One home per fact. Same topic, same filename stem; the second home becomes a pointer to the first. Copies are either byte-identical or a mistake. | `duplicate-canonical`, `skill-copy-drift` |
 | CTX-07 | Skill frontmatter carries `name` and `description` only; one trigger sentence, ≤500 chars each, ≤6,000 chars across the library. | `skill-budget` |
@@ -55,12 +55,15 @@ path. Conventions that keep the three-way diff (machine table `registry.json`
 - A malformed header (wrong `schema`/`kind`), a duplicated `id`, a missing
   `spec.path` or a non-date `as_of` raises `registry-format` (medium); so does
   a register that parses zero rows while column-0 `id:`/`name:` keys betray a
-  flat single-project map. The header `updated:` date is not part of that
+  flat single-project map, and so does one that parses zero rows while list
+  items sit more than two spaces in or open with a key other than `id`. The
+  header `updated:` date is not part of that
   check — strict `guster hub validate` reports it instead, doctor does not.
 - Unknown row keys and `spec` subkeys (owner, repo, priority, tags, ...) are
   ignored and never validated; the vocabulary only grows — semantics change
   only on a spec_version bump.
-- Rows are written one `- id:` list item per line. Block-style lists under any
+- Rows are written one `- id:` list item per line, indented at most two spaces
+  under `projects:`, with `id` as the first key. Block-style lists under any
   key (`aliases:` with indented `- name` lines) are fine wherever they sit in
   the row; a flow-style row (`- {id: ...}`) is not read and raises
   `registry-format`.

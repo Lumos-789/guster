@@ -59,7 +59,7 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
 | `guster status` | Show plugin version, registry and health summary |
 | `guster scan` | Discover context assets and write `registry.json` |
 | `guster doctor` | Run policy checks and write `findings.json` |
-| `guster score` | Compute metrics and CHI; append `metrics.jsonl`. `--fail-under N` turns it into a gate (exit 2) |
+| `guster score` | Compute metrics and CHI; append `metrics.jsonl`. `--fail-under N` turns it into a gate (exit 2). `--trend` shows the last 10 snapshots — as a `trend` field of the metrics object under `--json` |
 | `guster check` | `scan` + `doctor` + `score --trend` in one pass; exit code carries the doctor semantics |
 | `guster zones list/add/remove` | Manage the machine zones in `config.json` |
 | `guster plan findings` | Turn findings into a review checklist |
@@ -151,7 +151,7 @@ guster hub init --path <hub> --knowledge notes --projects work --tools scripts -
 
 Under `hub.yaml` schema 2 the layout is declarative: `knowledge` and `projects` must be declared under `paths` — a missing declaration fails loud — while every other section (such as `tools`) is optional. Relative declarations stay inside the Hub; any section may instead be declared external (absolute or `~/`). Declarations are recorded in `hub.yaml` under `paths` and can be changed later.
 
-Scanning follows the directories that exist, not a mode: there is no `profile` concept in `hub.yaml` (a leftover key from an older version is ignored, as are unknown top-level manifest keys). Knowledge subzones are discovered, not enumerated — every first-level directory under the knowledge root (`general/`, `projects/`, `machines/`, ...) is scanned and index-checked. A hub is also scanned across the configured project state root, `register/`, `handoff/`, `reports/`, `output/`, `.agents/plans/` and `strategy.md` whenever those exist; other hub directories are not scanned. A repository checked out inside a hub section is a project, not hub content: the walk stops at its git root, so audit it by adding its parent directory as a root (`guster init --root <dir>`). Generated or runtime areas such as `out/`, `.manual-site/`, `.playwright-mcp/` and `.codegraph/` are not treated as knowledge sources. `--scope hub` covers the hub directory and every section declared outside it; local wiki and machine-level secrets belong to the machine scope.
+Scanning follows the directories that exist, not a mode: there is no `profile` concept in `hub.yaml` (a leftover key from an older version is ignored, as are unknown top-level manifest keys). Knowledge subzones are discovered, not enumerated — every first-level directory under the knowledge root (`general/`, `projects/`, `machines/`, ...) is scanned and index-checked. A hub is also scanned across the configured project state root, `register/`, `handoff/`, `reports/`, `output/`, `.agents/plans/` and `strategy.md` whenever those exist; other hub directories are not scanned. The hub's own `AGENTS.md` and `README.md` are entry documents: their pointers are checked like the knowledge index's, in hub scope and in the machine-wide run. A repository checked out inside a hub section is a project, not hub content: the walk stops at its git root, so audit it by adding its parent directory as a root (`guster init --root <dir>`). Generated or runtime areas such as `out/`, `.manual-site/`, `.playwright-mcp/` and `.codegraph/` are not treated as knowledge sources. `--scope hub` covers the hub directory and every section declared outside it; local wiki and machine-level secrets belong to the machine scope.
 
 ## Health model
 
@@ -176,7 +176,8 @@ CHI = 0.20 SSR + 0.15 RBR + 0.15 PCR + 0.15 ICR
   not state.
   The date comes from a declared key — `verified_at` (canonical), the Chinese
   `最后更新` family or the English `Last updated:`/`updated:` — in the first 40
-  lines, or a date that opens the filename (`2026-11-05-…`, `20261105-…`);
+  lines, quoted or not (`2026-12-05`, `'2026-12-05'` and `"2026-12-05"` all
+  count), or a date that opens the filename (`2026-11-05-…`, `20261105-…`);
   without one, the ladder falls back to the owning repository's last git
   commit, then to file mtime (labeled as such in the raw column). A date
   buried in prose or a ticket number inside the name is not a freshness claim.
@@ -307,7 +308,7 @@ required, `keys`/`used_by`/`status` are optional):
 ## Safety
 
 - Read-only on your workspace by default. `apply --yes`, `init --yes` (including the config write that adds a root), `hub init --yes`, `hub attach` and `zones add`/`zones remove` are the only commands that change workspace files or Guster config on their own; `export` always writes one report file — `<state-dir>/context-health.md` by default, or the path you name with `--out`. `--format json` writes only the `.json` report (no Markdown).
-- Guster keeps five files under its state directory (`~/.agents/guster/`, or `scoped/<hash>/`): `config.json` (roots/zones/hub, written by `init`, `hub init`/`attach` and `zones`), `registry.json`, which every scanning command rewrites (`status` included, when no registry exists yet), `findings.json` from `doctor`, `metrics.jsonl` from `score`, and the transient `.lock` that serializes concurrent runs. `--no-write` suppresses the state writes of `scan`, `doctor`, `score` and `check` only. (`plans/` and `backups/` are directories, not files.)
+- Guster keeps five files under its state directory (`~/.agents/guster/`, or `scoped/<hash>/`): `config.json` (roots/zones/hub, written by `init`, `hub init`/`attach` and `zones`), `registry.json`, which every scanning command rewrites (`status` included, when no registry exists yet; a corrupt one is still rewritten, and `doctor`, `check`, `plan findings` and `export` report it as `registry-drift` "Machine registry baseline is corrupt" — `status` warns and rescans), `findings.json` from `doctor`, `metrics.jsonl` from `score`, and the transient `.lock` that serializes concurrent runs. `--no-write` suppresses the state writes of `scan`, `doctor`, `score` and `check` only. (`plans/` and `backups/` are directories, not files.)
 - Credential values are never persisted or printed; scans keep only paths and redacted shapes, and a scanned document's front-matter drops keys named like credentials.
 - No automatic `git add`, `commit`, `push` or deploy.
 - Tracked files you do not own or have no authority over — a shared or employer repository usually qualifies — are not ordinary migration targets.
@@ -334,7 +335,7 @@ contract. Treat the exit code as the gate and CHI as the trend.
 | ZCode | `.zcode-plugin/plugin.json` |
 | DSH | `package.json` + `cordis.patch.yml` |
 
-All three point at `skills/` (the `guster` and `guster-hub` skills). Keep their versions synchronized.
+All three point at `skills/` (the `guster` and `guster-hub` skills). Keep their versions synchronized. The machine-wide doctor compares them: a manifest that is missing, unreadable or without a version is a `high` `host-manifest-drift` finding.
 
 ```bash
 # DSH bundle

@@ -13,6 +13,7 @@ from .util import (
     DATE_ONLY_RE,
     NOTE_DATE_KEYS,
     age_days,
+    count_unread_row_items,
     extract_naked_pointers,
     extract_pointers,
     git_last_commit_dates,
@@ -193,11 +194,15 @@ def run_policy(
     registry: Dict[str, Any],
     config: ScanConfig,
     previous_registry: Optional[Dict[str, Any]] = None,
+    previous_registry_error: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Orchestration only: seed stats, run every rule family in its own
     _check_* function, then scope, waive and order the findings.
     `previous_registry` is the machine table captured before this run
-    overwrote it; when omitted the baseline is read from disk, strictly."""
+    overwrote it; when omitted the baseline is read from disk, strictly.
+    `previous_registry_error` is why that capture could not be read: a caller
+    that has already replaced the file passes it, or the corrupt baseline
+    would be reported nowhere."""
     findings: List[Dict[str, Any]] = []
     governance = registry.get("governance_docs")
     stats: Dict[str, Any] = {
@@ -284,7 +289,9 @@ def run_policy(
     findings.extend(_check_tmp_hygiene(projects))
     findings.extend(_check_plugin_manifests(registry))
     findings.extend(
-        _check_registry_drift(registry, config, hub_layout, stats, previous_registry)
+        _check_registry_drift(
+            registry, config, hub_layout, stats, previous_registry, previous_registry_error
+        )
     )
 
     if scoped is not None:
@@ -1276,12 +1283,22 @@ def _check_tmp_hygiene(projects: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def _check_plugin_manifests(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Plugin manifest drift. A half-installed plugin (manifest file missing)
     is a high finding in its own right and stays in the version comparison as
-    a null source, so it can never pass as green by being excluded."""
+    a null source, so it can never pass as green by being excluded. A manifest
+    that is present but unusable (unreadable, not an object, no string version)
+    is reported the same way and stays a null source too."""
     findings: List[Dict[str, Any]] = []
     manifests = registry.get("plugin_manifests", {})
+    usable: Dict[str, Optional[str]] = {}
     for key, value in sorted(manifests.items()):
-        if isinstance(value, dict) and not value.get("exists"):
-            path = str(value.get("path") or "")
+        if not isinstance(value, dict):
+            continue
+        path = str(value.get("path") or "")
+        version = value.get("version")
+        reason = value.get("error")
+        if reason is None and not (isinstance(version, str) and version.strip()):
+            reason = "declares no version"
+        usable[key] = None if (not value.get("exists") or reason is not None) else version
+        if not value.get("exists"):
             findings.append(
                 finding(
                     "host-manifest-drift",
@@ -1293,11 +1310,20 @@ def _check_plugin_manifests(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
                     {"key": key, "path": path},
                 )
             )
-    versions = {
-        key: (value.get("version") if value.get("exists") else None)
-        for key, value in manifests.items()
-        if isinstance(value, dict) and (not value.get("exists") or value.get("version"))
-    }
+        elif reason is not None:
+            findings.append(
+                finding(
+                    "host-manifest-drift",
+                    "high",
+                    "Plugin manifest is unusable",
+                    path,
+                    f"plugin manifest unusable: {path} ({reason})",
+                    "Repair or delete the file, then reinstall the plugin so every host manifest "
+                    "(codex, zcode, package) is a JSON object carrying the plugin version.",
+                    {"key": key, "path": path, "reason": reason},
+                )
+            )
+    versions = {key: usable[key] for key in manifests if key in usable}
     if len(set(versions.values())) > 1:
         findings.append(
             finding(
@@ -1319,6 +1345,7 @@ def _check_registry_drift(
     hub_layout: Dict[str, Path],
     stats: Dict[str, Any],
     previous_registry: Optional[Dict[str, Any]],
+    previous_error: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Registry drift (CTX-10): the machine table (registry.json), the hub's
     register (register/projects.yaml spec.path entries) and the git roots on
@@ -1415,6 +1442,12 @@ def _check_registry_drift(
         if not register_rows and has_top_level_row_keys(register_text):
             format_issues.append(
                 "no project rows parsed — expected top-level `- id:` list items under `projects:`"
+            )
+        unread_rows = count_unread_row_items(register_text) if not register_rows else 0
+        if unread_rows:
+            format_issues.append(
+                f"{unread_rows} list item(s) were not read as project rows — expected "
+                "`- id:` list items indented 0-2 spaces under `projects:`"
             )
         if has_flow_style_rows(register_text):
             format_issues.append(
@@ -1521,8 +1554,11 @@ def _check_registry_drift(
     # Machine↔disk baseline. `previous_registry` is the pre-overwrite capture
     # (the default write path compares before storing); when it is not given,
     # the baseline is read from disk, strictly — a corrupt baseline is a
-    # visible finding, never a silent skip of the drift check.
-    if previous_registry is None:
+    # visible finding, never a silent skip of the drift check. The write path
+    # has already replaced the file by then, so it passes `previous_error`.
+    if previous_error is not None:
+        persisted_registry, baseline_error = None, previous_error
+    elif previous_registry is None:
         persisted_registry, baseline_error = load_json_strict(config.state_dir / "registry.json")
     else:
         persisted_registry, baseline_error = previous_registry, None
@@ -1589,7 +1625,7 @@ def extract_verified_date(text: str) -> str:
     """Declared date from the document header; prose deeper down is not a claim about this file."""
     head = "\n".join(text.splitlines()[:DATE_HEADER_LINES])
     match = re.search(
-        VERIFIED_DATE_KEYS + r"\s*\*{0,2}\s*[:：]\s*\*{0,2}\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2})",
+        VERIFIED_DATE_KEYS + r"\s*\*{0,2}\s*[:：]\s*\*{0,2}\s*[\"']?(\d{4}[-/]\d{1,2}[-/]\d{1,2})",
         head,
     )
     return match.group(1) if match else ""
