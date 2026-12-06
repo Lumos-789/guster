@@ -424,5 +424,78 @@ class ExternalHubSectionScopeTests(ScanEngineSandbox):
         self.assertEqual(result["stats"]["state_docs_total"], 2)
 
 
+class FrontMatterCredentialTests(ScanEngineSandbox):
+    """A scanned document's front-matter is persisted in registry.json and
+    leaves with every JSON exit. Keys named like credentials are dropped at the
+    source; ordinary metadata still travels."""
+
+    VALUES = {
+        "api_key": "LIVE-APIKEY-7f3a9c",
+        "db_password": "LIVE-DBPASS-51b0e2",
+        "client_secret": "LIVE-CLIENTSECRET-9d4d",
+        "password": "LIVE-PASSWORD-c83a17",
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        wiki = self.home / ".agents" / "wiki"
+        write(wiki / "README.md", "# Wiki\n\n| note |\n|---|\n| `note.md` |\n")
+        write(
+            wiki / "note.md",
+            "---\ntype: howto\nupdated: 2026-11-01\nowner: alice\ntags: ops\n"
+            + "".join(f"{key}: {value}\n" for key, value in self.VALUES.items())
+            + "---\n\n# Note\n",
+        )
+
+    def test_credential_named_keys_never_reach_any_exit(self) -> None:
+        code, scan_out, err = self.run_cli(self.scan_argv())
+        self.assertEqual(code, 0, err)
+        artifact = next(
+            item for item in json.loads(scan_out)["artifacts"] if item["path"].endswith("note.md")
+        )
+        self.assertEqual(
+            artifact["frontmatter"],
+            {"type": "howto", "updated": "2026-11-01", "owner": "alice", "tags": "ops"},
+        )
+        self.assertEqual(artifact["verified_at"], "2026-11-01")
+        self.assertEqual(artifact["title"], "Note")
+
+        out_path = self.tmp / "export" / "context-health.json"
+        code, _, err = self.run_cli([
+            "export", "--format", "json", "--out", str(out_path),
+            "--scope", "machine", "--root", str(self.ws), "--state-dir", str(self.state),
+        ])
+        self.assertEqual(code, 0, err)
+        exits = {
+            "scan --json": scan_out,
+            "registry.json": (self.state / "registry.json").read_text(encoding="utf-8"),
+            "export --format json": out_path.read_text(encoding="utf-8"),
+        }
+        for name, text in exits.items():
+            with self.subTest(exit=name):
+                for value in self.VALUES.values():
+                    self.assertNotIn(value, text)
+                self.assertIn("alice", text)
+
+    def test_credential_key_names_ignore_case_and_separators(self) -> None:
+        from guster.util import is_credential_key
+
+        for name in (
+            "password", "DB_PASSWORD", "db-password", "user password", "passwd", "PWD", "user.pwd",
+            "token", "ACCESS_TOKEN", "auth-token", "refreshToken",
+            "secret", "client_secret", "SECRET_KEY", "api_key", "API-KEY", "apikey",
+            "access_key", "private-key", "authorization", "Authorization", "credential",
+            "CREDENTIALS", "bearer",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(is_credential_key(name))
+        for name in (
+            "owner", "tags", "type", "updated", "verified_at", "status", "topic", "id",
+            "see_also", "name", "description", "keyboard", "as_of", "superseded_by",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(is_credential_key(name), name)
+
+
 if __name__ == "__main__":
     unittest.main()

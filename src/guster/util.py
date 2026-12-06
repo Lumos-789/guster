@@ -272,6 +272,28 @@ def save_json(path: Path, data: Any) -> None:
     write_private(path, json_dumps(data) + "\n")
 
 
+CREDENTIAL_KEY_WORDS = (
+    "password",
+    "passwd",
+    "pwd",
+    "token",
+    "secret",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "authorization",
+    "credential",
+    "bearer",
+)
+
+
+def is_credential_key(name: str) -> bool:
+    """A front-matter key whose name announces a credential value, in the key
+    vocabulary of the inline-bearer patterns; case and separators are ignored."""
+    normalized = re.sub(r"[^a-z0-9]", "", name.lower())
+    return any(word in normalized for word in CREDENTIAL_KEY_WORDS)
+
+
 def parse_frontmatter(text: str) -> Tuple[Dict[str, str], str]:
     """Parse the small YAML frontmatter subset used by agent files.
 

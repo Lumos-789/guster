@@ -14,6 +14,7 @@ from .util import (
     first_heading,
     git_tracked,
     is_git_root,
+    is_credential_key,
     is_indexed,
     is_under,
     iter_files,
@@ -588,7 +589,11 @@ def artifact_record(
         "mtime": mtime,
         "hash": file_hash,
         "hash_error": not oversized and not file_hash,
-        "frontmatter": frontmatter,
+        # The header is persisted and exported with every artifact; a key that
+        # announces a credential value never leaves the document.
+        "frontmatter": {
+            key: value for key, value in frontmatter.items() if not is_credential_key(key)
+        },
         "title": first_heading(body if text else "", path.stem),
         "indexed": indexed,
         "git_tracked": tracked_flag,
