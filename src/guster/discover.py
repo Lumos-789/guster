@@ -928,6 +928,9 @@ def scan_secret_files(
     for project in projects:
         candidates.extend(find_env_files(Path(project["path"])))
 
+    tracked_sets: Dict[str, Optional[Set[str]]] = {
+        str(Path(key).resolve()): value for key, value in project_tracked.items()
+    }
     seen: Set[str] = set()
     records: List[Dict[str, Any]] = []
     for path in candidates:
@@ -939,31 +942,21 @@ def scan_secret_files(
             continue
         seen.add(resolved)
         canonical = is_under(path, home / ".agents" / "credentials")
-        # The nearest enclosing project that is a git root answers the tracked
-        # question. A workspace container tracks nothing itself, so a file
-        # inside one of its repositories must not be judged by the container.
-        owners = sorted(
-            (Path(project["path"]) for project in projects if is_under(path, Path(project["path"]))),
-            key=lambda item: len(item.parts),
-            reverse=True,
-        )
-        tracked: Optional[bool] = None
-        for project_root in owners:
-            if not is_git_root(project_root):
-                continue
-            tracked_set = project_tracked.get(str(project_root))
+        # The repository that encloses the file answers the tracked question,
+        # whether or not the scan lists it as a project: a nested, zone or hub
+        # tool repository is never judged by the directory above it.
+        repo = nearest_git_root(Path(resolved).parent)
+        tracked: Optional[bool] = False
+        if repo is not None:
+            repo_key = str(repo)
+            if repo_key not in tracked_sets:
+                tracked_sets[repo_key] = git_tracked(repo)
+            tracked_set = tracked_sets[repo_key]
             if tracked_set is None:
+                # Unknown is not "untracked": a failed git probe must stay visible.
                 tracked = None
             else:
-                try:
-                    rel = str(path.resolve().relative_to(project_root.resolve()))
-                except ValueError:
-                    rel = ""
-                tracked = rel in tracked_set
-            break
-        else:
-            # No repository owns the file, so nothing could track it.
-            tracked = False
+                tracked = str(Path(resolved).relative_to(repo)) in tracked_set
         try:
             size = path.stat().st_size
         except OSError:
@@ -978,6 +971,17 @@ def scan_secret_files(
             }
         )
     return records
+
+
+def nearest_git_root(start: Path) -> Optional[Path]:
+    """Nearest enclosing directory that carries a `.git`; None when no repository owns it."""
+    cursor = start
+    while True:
+        if is_git_root(cursor):
+            return cursor
+        if cursor.parent == cursor:
+            return None
+        cursor = cursor.parent
 
 
 def scan_credential_registry(home: Path) -> Dict[str, Any]:

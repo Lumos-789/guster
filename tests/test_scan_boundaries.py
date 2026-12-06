@@ -160,6 +160,66 @@ class NestedRepoCredentialAttributionTests(Sandbox):
         self.assertNotIn(("secret-in-git", str(self.workspace / "outer-repo" / "inner-repo" / ".env")), rules)
 
 
+class RepositoryOutsideTheProjectListTests(Sandbox):
+    """A credential file's repository is found by walking up from the file, so
+    a repository the scan never lists as a project — a tool inside a zone, a
+    tool inside the hub's tools section, a nested repository under a project
+    that is itself a git root — still answers "is this file tracked"."""
+
+    def make_tool_repo(self, path: Path) -> Path:
+        make_repo(path)
+        write(path / "AGENTS.md", "# Tool\n")
+        write(path / ".env", "TOKEN=not-a-real-token\n")
+        commit_all(path)
+        return path
+
+    def tracked_and_critical(self, config: ScanConfig, env_file: Path) -> None:
+        registry = scan(config)
+        record = next(item for item in registry["secrets"]["files"] if item["path"] == str(env_file))
+        self.assertIs(record["git_tracked"], True)
+        rules = {item["rule"] for item in run_policy(registry, config)["findings"]}
+        self.assertIn("secret-in-git", rules)
+
+    def test_a_tool_repository_inside_a_zone_answers_the_tracked_question(self) -> None:
+        zone = self.tmp / "zone"
+        env_file = self.make_tool_repo(zone / "toolA") / ".env"
+        config = ScanConfig(
+            home=self.home, hub=None, roots=[self.workspace], state_dir=self.tmp / "state",
+            plugin_root=ROOT, max_depth=3, zones=[{"path": str(zone)}],
+            now="2026-11-26T00:00:00+00:00",
+        )
+        self.tracked_and_critical(config, env_file)
+
+    def test_a_tool_repository_inside_the_hub_tools_section_answers(self) -> None:
+        self.hub.mkdir()
+        write(self.hub / "hub.yaml", "schema_version: 2\npaths:\n  knowledge: knowledge\n  projects: projects\n  tools: tools\n")
+        env_file = self.make_tool_repo(self.hub / "tools" / "toolB") / ".env"
+        self.tracked_and_critical(self.config(hub=True), env_file)
+
+    def test_a_nested_repository_under_a_git_root_project_answers(self) -> None:
+        outer = self.workspace / "outer"
+        make_repo(outer)
+        write(outer / "AGENTS.md", "# Outer\n")
+        env_file = self.make_tool_repo(outer / "vendor" / "inner") / ".env"
+        self.tracked_and_critical(self.config(), env_file)
+
+    def test_one_ls_files_call_per_repository_no_matter_how_many_files_ask(self) -> None:
+        for index in range(150):
+            repo = self.workspace / f"proj-{index:03d}"
+            (repo / ".git").mkdir(parents=True)
+            write(repo / ".env", "TOKEN=not-a-real-token\n")
+        asked = []
+
+        def fake_run(args, *rest, **kwargs):
+            asked.append(args[args.index("-C") + 1])
+            return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"")
+
+        with mock.patch("guster.util.subprocess.run", side_effect=fake_run):
+            files = scan(self.config())["secrets"]["files"]
+        self.assertEqual(len(files), 150)
+        self.assertEqual(sorted(asked), sorted(str(self.workspace / f"proj-{index:03d}") for index in range(150)))
+
+
 class EnvVariantTests(Sandbox):
     def setUp(self) -> None:
         super().setUp()
