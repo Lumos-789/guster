@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -14,10 +15,13 @@ from guster.executor import apply_plan  # noqa: E402
 from guster.hub import plan_init_hub, validate_hub  # noqa: E402
 from guster.layout import load_manifest  # noqa: E402
 from guster.planner import (  # noqa: E402
+    PLAN_ID_RE,
     PLAN_OPERATION_FIELDS,
     PLAN_OPERATION_KINDS,
+    PLAN_SCHEMA_HINT,
     PLAN_TOP_REQUIRED,
     build_plan,
+    load_plan,
     op_manual,
     op_mkdir,
     op_move,
@@ -70,8 +74,8 @@ def validate(instance: Any, schema: Dict[str, Any], path: str = "$") -> List[str
     """Minimal JSON Schema checker for the keyword subset the schemas use.
 
     Supports type/enum/required/properties/additionalProperties plus the
-    pieces those schemas cannot do without: items, minLength, oneOf, if/then.
-    Unknown keywords are ignored, like any conforming validator would.
+    pieces those schemas cannot do without: items, minLength, pattern, oneOf,
+    if/then. Unknown keywords are ignored, like any conforming validator would.
     """
     errors: List[str] = []
     if "oneOf" in schema:
@@ -84,6 +88,9 @@ def validate(instance: Any, schema: Dict[str, Any], path: str = "$") -> List[str
         errors.append(f"{path}: expected type {schema['type']!r}, got {_json_type(instance)}")
     if isinstance(instance, str) and len(instance) < schema.get("minLength", 0):
         errors.append(f"{path}: shorter than minLength {schema['minLength']}")
+    if isinstance(instance, str) and "pattern" in schema:
+        if re.search(schema["pattern"], instance) is None:
+            errors.append(f"{path}: {instance!r} does not match pattern {schema['pattern']!r}")
     if isinstance(instance, dict):
         for key in schema.get("required", []):
             if key not in instance:
@@ -267,6 +274,7 @@ class PlanSchemaTests(unittest.TestCase):
         self.assertEqual(PLAN_SCHEMA["required"], list(PLAN_TOP_REQUIRED))
         self.assertEqual(sorted(PLAN_SCHEMA["properties"]), sorted(PLAN_TOP_REQUIRED))
         self.assertIs(PLAN_SCHEMA["additionalProperties"], False)
+        self.assertEqual(PLAN_SCHEMA["properties"]["id"]["pattern"], PLAN_ID_RE.pattern)
         variants = PLAN_SCHEMA["properties"]["operations"]["items"]["oneOf"]
         self.assertEqual(
             sorted(variant["properties"]["kind"]["enum"][0] for variant in variants),
@@ -289,6 +297,26 @@ class PlanSchemaTests(unittest.TestCase):
                     spec = variant["properties"][field]
                     if non_empty:
                         self.assertEqual(spec.get("minLength"), 1)
+
+    def test_plan_id_must_be_a_slug_as_planner_requires(self) -> None:
+        """`apply` refuses an id with a space or a path separator; a plan
+        checked against the published schema alone used to pass."""
+        plan = build_plan("Schema contract check", [op_mkdir(Path("/tmp/schema-check/kb"))])
+        for bad_id in ("my plan", "../escape", "a/b", ".hidden", ""):
+            with self.subTest(id=bad_id):
+                self.assertIsNone(PLAN_ID_RE.match(bad_id))
+                self.assertNotEqual(validate(dict(plan, id=bad_id), PLAN_SCHEMA), [])
+
+    def test_the_hint_a_contract_error_shows_is_a_complete_plan(self) -> None:
+        """The example must carry every required key and satisfy the contract
+        itself, or a plan written after it is refused again."""
+        hint = json.loads(PLAN_SCHEMA_HINT)
+        self.assertEqual(list(hint), list(PLAN_TOP_REQUIRED))
+        self.assertEqual(validate(hint, PLAN_SCHEMA), [])
+        with tempfile.TemporaryDirectory(prefix="guster-schema-") as tmp:
+            path = Path(tmp) / "hint.json"
+            path.write_text(PLAN_SCHEMA_HINT, encoding="utf-8")
+            self.assertEqual(load_plan(path), hint)
 
     def test_plan_version_must_be_the_integer_one(self) -> None:
         for bad in ("1", 2, None):

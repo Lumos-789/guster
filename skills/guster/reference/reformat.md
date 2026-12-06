@@ -40,10 +40,12 @@ after); **one scope, one pass** (leave it internally consistent).
   move catches the rest). The slot a `misplaced-artifact` finding suggests
   is shape-based — classification can override it.
 - One artifact: `guster plan move --from <src> --to <dst>` (backup on apply; referencers updated in pass 3, no pointer written).
-- A batch: hand-write one plan JSON — `version: 1`, an `operations` list of
-  `mkdir`/`move`/`write` objects, same shape `plan move` emits — then
-  dry-run, read it with the user, `--yes`. Apply backs up every touched path
-  and rolls back on failure.
+- A batch: hand-write one plan JSON — the six top-level keys `version`
+  (`1`), `id` (a slug: letters, digits, `.`, `_`, `-`), `created_at`,
+  `title`, `notes` and `operations` (a list of `mkdir`/`move`/`write`
+  objects with absolute paths), the same shape `plan move` emits — then
+  dry-run, read it with the user, `--yes`. Apply backs up every touched
+  path and rolls back on failure.
 
 ## Pass 3 — Content (per scope, table order)
 

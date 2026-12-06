@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -238,7 +239,9 @@ def attach_hub(state_dir: Path, target: Path) -> Dict[str, Any]:
         backup_dir.mkdir(parents=True, exist_ok=True)
         stamp = re.sub(r"[^0-9A-Za-z]", "", now_iso())
         backup = backup_dir / f"hub-config-{stamp}-{unique_suffix()}.json"
-        backup.write_bytes(config_path.read_bytes())
+        fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(config_path.read_bytes())
     config.setdefault("version", 1)
     config["hub"] = str(hub)
     save_json(config_path, config)

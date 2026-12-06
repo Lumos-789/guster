@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -328,7 +329,8 @@ def append_metric(config: ScanConfig, metric_result: Dict[str, Any]) -> None:
             "metrics": metric_result.get("metrics", {}),
             "scores": metric_result.get("scores", {}),
         }
-        with path.open("a", encoding="utf-8") as handle:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
@@ -678,12 +680,6 @@ def cmd_init(args: argparse.Namespace) -> int:
                     print("  these directories do not exist yet and will be created:")
                     for entry in sorted(missing, key=lambda item: len(item.parts)):
                         print(f"    {entry}")
-                for index, operation in enumerate(plan.get("operations", []), start=1):
-                    kind = operation.get("kind")
-                    if kind == "mkdir":
-                        print(f"  {index}. mkdir {operation['path']}")
-                    elif kind == "write":
-                        print(f"  {index}. write {operation['path']}")
     else:
         explicit_roots = cli_roots(args.root)
         requested_roots = bool(explicit_roots)

@@ -2117,7 +2117,14 @@ class FirstRunCoreCommandTests(unittest.TestCase):
         self.assertIn("will be created", out)
         for missing in (target.parent.parent, target.parent, target):
             self.assertIn(str(missing), out)
-        self.assertIn(f"mkdir {target / '.agents' / 'plans'}", out)
+        self.assertIn("DRY RUN: init", out)
+        # six mkdir and two write operations, each listed exactly once
+        listed = [
+            line.strip() for line in out.splitlines() if ". mkdir " in line or ". write " in line
+        ]
+        self.assertEqual(len(listed), 8)
+        self.assertEqual(len(set(listed)), 8)
+        self.assertIn(f"1. mkdir {target / '.agents' / 'plans'}", listed)
         self.assertFalse(target.exists())
 
     def test_bare_init_pins_detected_roots_and_requires_root_when_empty(self) -> None:

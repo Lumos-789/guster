@@ -22,7 +22,8 @@
     "id": {
       "description": "Unique plan id; also the plan file name stem.",
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
     },
     "created_at": {
       "description": "ISO timestamp of plan creation.",

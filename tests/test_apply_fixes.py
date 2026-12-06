@@ -99,6 +99,41 @@ class FileModeTests(Sandbox):
         write_private(registry, "{}\n")
         self.assertEqual(mode_of(registry), 0o600)
 
+        # The files a first run, a score and an attach create are state too.
+        # Each mode is read right after its command: `attach` rewrites
+        # config.json itself, which would hide what `init` left behind.
+        root = self.workspace / "root"
+        hub = self.workspace / "hub"
+        root.mkdir()
+        code, _, err = self.run_cli(
+            ["init", "--root", str(root), "--state-dir", str(self.state), "--yes"]
+        )
+        self.assertEqual(code, 0, err)
+        config = self.state / "config.json"
+        config_mode = mode_of(config)
+        code, _, err = self.run_cli(["score", "--state-dir", str(self.state), "--quiet"])
+        self.assertEqual(code, 0, err)
+        metrics = self.state / "metrics.jsonl"
+        metrics_mode = mode_of(metrics)
+        code, _, err = self.run_cli(
+            [
+                "hub", "init", "--path", str(hub),
+                "--state-dir", str(self.tmp / "hub-state"), "--yes", "--quiet",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        code, _, err = self.run_cli(["hub", "attach", "--path", str(hub), "--state-dir", str(self.state)])
+        self.assertEqual(code, 0, err)
+        backups = sorted((self.state / "backups").glob("hub-config-*.json"))
+        self.assertEqual(len(backups), 1)
+        for name, mode in (
+            (config.name, config_mode),
+            (metrics.name, metrics_mode),
+            (backups[0].name, mode_of(backups[0])),
+        ):
+            with self.subTest(file=name):
+                self.assertEqual(mode, 0o600)
+
     def test_a_plan_write_does_not_strip_the_executable_bit(self) -> None:
         project = self.workspace / "proj"
         script = project / "entry.sh"
@@ -203,6 +238,42 @@ class RollbackTests(Sandbox):
         self.assertTrue((project / "src" / "note.md").read_text().startswith("payload"))
         self.assertFalse((project / ".agents").exists(), "destination parents left behind")
         self.assertFalse((project / "blocker" / "x.md").exists())
+
+    def test_a_rolled_back_write_leaves_no_empty_directories(self) -> None:
+        for failing in ("move", "write"):
+            with self.subTest(failing_op=failing):
+                project = self.workspace / f"proj-{failing}"
+                other = project / "src" / "other.md"
+                blocker = project / "blocker"
+                write(other, "other\n")
+                write(blocker, "a regular file where a directory is needed\n")
+                if failing == "move":
+                    late = {"kind": "move", "src": str(other), "dst": str(blocker / "x.md")}
+                else:
+                    late = {"kind": "write", "path": str(blocker / "x.md"), "content": "x\n"}
+                plan = self.plan(
+                    f"rollback-write-dirs-{failing}",
+                    [
+                        # no explicit mkdir: the write creates the nested parents itself
+                        {
+                            "kind": "write",
+                            "path": str(project / ".agents" / "wiki" / "deep" / "note.md"),
+                            "content": "payload\n",
+                        },
+                        # passes preflight, fails mid-apply
+                        late,
+                    ],
+                )
+                with self.assertRaises(ApplyError) as caught:
+                    apply_plan(
+                        load_plan(plan), self.state, dry_run=False, yes=True, extra_bases=[project]
+                    )
+                self.assertIn("rolled back", str(caught.exception))
+                self.assertFalse(
+                    (project / ".agents").exists(), "directories the write created left behind"
+                )
+                self.assertFalse((project / "blocker" / "x.md").exists())
+                self.assertTrue(other.read_text().startswith("other"))
 
 
 class InitRootMergeTests(Sandbox):

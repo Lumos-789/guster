@@ -9,9 +9,11 @@ from .util import now_iso, save_json, slugify, unique_suffix
 
 
 PLAN_SCHEMA_HINT = (
-    '{"version": 1, "operations": [{"kind": "mkdir", "path": "..."}, '
-    '{"kind": "move", "src": "...", "dst": "..."}, '
-    '{"kind": "write", "path": "...", "content": "..."}, '
+    '{"version": 1, "id": "move-notes", "created_at": "2026-01-01T00:00:00+00:00", '
+    '"title": "Move notes", "notes": "", "operations": ['
+    '{"kind": "mkdir", "path": "/absolute/directory"}, '
+    '{"kind": "move", "src": "/absolute/source", "dst": "/absolute/destination"}, '
+    '{"kind": "write", "path": "/absolute/file", "content": "..."}, '
     '{"kind": "manual", "path": "...", "action": "...", "reason": "..."}]}'
 )
 

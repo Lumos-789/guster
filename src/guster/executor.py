@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .discover import default_roots
-from .util import is_under, load_json_strict, now_iso, unique_suffix, write_text
+from .util import is_under, load_json_strict, now_iso, unique_suffix, write_private, write_text
 
 
 class ApplyError(RuntimeError):
@@ -316,10 +316,17 @@ def apply_plan(
                 if late:
                     raise ApplyError(late)
                 backup = backup_dir / f"{index:03d}-{path.name}"
-                if path.exists():
+                existed = path.exists()
+                if existed:
                     shutil.copy2(path, backup)
+                # Ahead of the write in undo: reversed undo removes the file, then its empty parents.
+                for fresh in reversed(_missing_dirs(path.parent)):
+                    undo.append(("mkdir", {"path": str(fresh)}))
                 undo.append(("write", {"path": str(path), "backup": str(backup)}))
-                write_text(path, operation["content"])
+                if existed or not is_under(path, state_dir):
+                    write_text(path, operation["content"])
+                else:
+                    write_private(path, operation["content"])
                 applied += 1
             else:
                 raise ApplyError(f"unsupported operation: {kind}")
