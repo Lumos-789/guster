@@ -230,7 +230,7 @@ class CredentialsJsonTests(Sandbox):
             "| broken | personal | example.com |\n",
         )
         code, out, err = self.run_cli(
-            ["credentials", "--root", str(self.workspace), "--state-dir", str(self.state), "--json"]
+            ["credentials", "--state-dir", str(self.state), "--json"]
         )
         self.assertEqual(code, 0, err)
         warnings = json.loads(out)["parse_warnings"]
@@ -269,7 +269,7 @@ class CredentialsReadOnlyTests(Sandbox):
             return real_run(args, *positional, **keywords)
 
         with mock.patch("guster.util.subprocess.run", side_effect=counting_run):
-            code, out, err = self.run_cli(["credentials", *argv, "--json"])
+            code, out, err = self.run_cli(["credentials", "--state-dir", str(self.state), "--json"])
         self.assertEqual(code, 0, err)
         self.assertEqual(git_calls, [])
         after = registry.stat()
@@ -282,7 +282,7 @@ class CredentialsReadOnlyTests(Sandbox):
         write(self.home / ".agents" / "credentials" / "registry.md", self.REGISTRY)
         state = self.tmp / "fresh-state"
         code, out, err = self.run_cli(
-            ["credentials", "--root", str(self.workspace), "--state-dir", str(state)]
+            ["credentials", "--state-dir", str(state)]
         )
         self.assertEqual(code, 0, err)
         self.assertIn("company 公司（1）", out)

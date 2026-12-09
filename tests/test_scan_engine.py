@@ -189,8 +189,7 @@ class CredentialRegistryWarningTests(ScanEngineSandbox):
         self.assertEqual(code, 0, err)
         self.assertNotIn(self.RAW_ROW_TOKEN, out_path.read_text(encoding="utf-8"))
         code, out, err = self.run_cli([
-            "credentials", "--scope", "machine", "--root", str(self.ws),
-            "--state-dir", str(self.state),
+            "credentials", "--state-dir", str(self.state),
         ])
         self.assertEqual(code, 0, err)
         self.assertNotIn(self.RAW_ROW_TOKEN, out)

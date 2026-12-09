@@ -379,7 +379,7 @@ class ProbePrimitiveTests(Unreadable):
 
     def test_credentials_refuses_a_registry_it_cannot_look_for(self) -> None:
         with self.lock(self.home / ".agents" / "credentials") as locked:
-            argv = ["credentials", "--json", "--root", str(self.ws), "--state-dir", str(self.state)]
+            argv = ["credentials", "--json", "--state-dir", str(self.state)]
             code, out, err = self.run_cli(argv)
         self.assertEqual(code, 1, out or err)
         self.assertEqual(json.loads(out), {"ok": False, "error": f"[Errno 13] {DENIED}: '{locked / 'registry.md'}'"})

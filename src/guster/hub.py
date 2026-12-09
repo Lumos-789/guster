@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import __version__
-from .executor import ConfigError, apply_plan
+from .config import ConfigError, load_config
+from .executor import apply_plan
 from .layout import DEFAULT_PATHS, load_manifest, resolve_hub_layout, validate_layout_value
 from .planner import build_plan, op_mkdir, op_write, save_plan
-from .util import DATE_ONLY_RE, EXCLUDE_DIRS, is_indexed, iter_files, load_json_strict, now_iso, read_text, save_json, today_iso, unique_suffix
+from .util import DATE_ONLY_RE, EXCLUDE_DIRS, is_indexed, iter_files, now_iso, read_text, relative, save_json, today_iso, unique_suffix
 
 
 def default_hub_path(home: Path) -> Path:
@@ -132,7 +133,7 @@ def validate_hub(target: Path, strict: bool = True) -> Dict[str, Any]:
         required_files.append(layout["knowledge"] / "README.md")
         required_dirs.append(layout["knowledge"])
     if "projects" in layout:
-        register = hub / "register" / "projects.yaml"
+        register: Optional[Path] = hub / "register" / "projects.yaml"
         required_files.append(register)
         required_dirs.append(layout["projects"])
         migration_note = (
@@ -140,6 +141,9 @@ def validate_hub(target: Path, strict: bool = True) -> Dict[str, Any]:
             if not register.is_file() and (layout["projects"] / "_registry.md").is_file()
             else ""
         )
+    else:
+        register = None
+        migration_note = ""
     if "tools" in layout:
         required_files.append(layout["tools"] / "README.md")
         required_dirs.append(layout["tools"])
@@ -196,7 +200,7 @@ def validate_hub(target: Path, strict: bool = True) -> Dict[str, Any]:
                 ):
                     if note.name.lower() == "readme.md":
                         continue
-                    if not is_indexed(note.name, index):
+                    if not is_indexed(note.name, index, relative(note, knowledge_root)):
                         errors.append(f"knowledge note is not indexed: {_relative(note, hub)}")
 
         register_path = hub / "register" / "projects.yaml"
@@ -224,15 +228,7 @@ def attach_hub(state_dir: Path, target: Path) -> Dict[str, Any]:
     hub = target.expanduser().resolve()
     state_dir.mkdir(parents=True, exist_ok=True)
     config_path = state_dir / "config.json"
-    data, error = load_json_strict(config_path)
-    if error is not None:
-        raise ConfigError(f"cannot read Guster config {config_path}: {error}")
-    if data is None:
-        config: Dict[str, Any] = {}
-    elif not isinstance(data, dict):
-        raise ConfigError(f"Guster config must be a JSON object: {config_path}")
-    else:
-        config = data
+    config = load_config(config_path)
     backup: Optional[Path] = None
     if config_path.is_file():
         backup_dir = state_dir / "backups"

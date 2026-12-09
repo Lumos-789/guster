@@ -51,8 +51,14 @@ committed; without it those answers are unknown and reported as `git-unavailable
 Install a stable command on your `PATH`:
 
 ```bash
+mkdir -p ~/.local/bin
 ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
 ```
+
+When uninstalling, remove the symlink (`~/.local/bin/guster`), the local state
+directory (`~/.agents/guster/`) if you no longer want cached scans or plans,
+and any Hub directory you created with `guster hub init` (Guster never deletes
+your Hub automatically).
 
 ## Commands
 
@@ -100,7 +106,9 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
 - **`hub`** — the attached Guster Hub path (written by `hub init`/`hub attach`).
   It must be absolute: a relative value in `config.json` is refused by every
   command, and a relative `--hub` argument is resolved against the current
-  directory before it is used.
+  directory before it is used. `apply` permits writes inside `state_dir`,
+  configured `roots`, declared `zones`, the attached `hub` and any external
+  hub sections declared in `hub.yaml`.
 - **`scan_max_depth`** — how deep under each root the scanner walks looking
   for git repositories (default 5). Raise it for deeply nested layouts, lower
   it to speed up huge trees.

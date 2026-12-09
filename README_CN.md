@@ -47,8 +47,11 @@ CLI 依赖 Python 3.9+，无第三方 Python 依赖。读取「哪些文件已�
 安装一个稳定的 `guster` 命令：
 
 ```bash
+mkdir -p ~/.local/bin
 ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
 ```
+
+卸载时按需手工清理：`~/.local/bin/guster` 软链、本地状态目录 `~/.agents/guster/`（如不再需要缓存与历史计划），以及你用 `guster hub init` 自建的 Hub 目录（Guster 不会自动删除你的 Hub）。
 
 ## 命令
 
@@ -88,7 +91,8 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
   裸字符串、空列表、相对路径、不存在的目录都会 fail-loud，绝不悄悄换解释。
 - **`hub`** —— 已接入的 Guster Hub 路径（由 `hub init`/`hub attach` 写入）。
   必须是绝对路径：`config.json` 里写相对路径会被所有命令拒绝；命令行 `--hub` 传相对
-  路径时先按当前目录解析成绝对路径再用。
+  路径时先按当前目录解析成绝对路径再用。`apply` 允许写入 `state_dir`、已配置的
+  `roots`、已声明的 `zones`、已接入的 `hub` 及其在 `hub.yaml` 中声明的外部 Hub 分区。
 - **`scan_max_depth`** —— 在每个 root 下找 git 仓库时的目录递归深度（默认 5）。
   嵌套深的布局可以调大，巨大的目录树可以调小加速。
 - **`zones`** —— 不是仓库的工具区：想让一个工具目录被治理、又不必把每个工具

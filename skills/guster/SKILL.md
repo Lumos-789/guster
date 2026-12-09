@@ -14,8 +14,10 @@ optional Guster Hub is the data plane (`guster-hub` skill, `guster hub init`).
 
 The commands below run `guster`, this plugin's CLI. It ships as `bin/guster` at
 the plugin root, two levels above this file: `../../bin/guster` from this
-SKILL.md. When `guster` is not on the `PATH`, call it by its full path —
-`<plugin dir>/bin/guster` — with the arguments exactly as written.
+SKILL.md. When `guster` is not on the `PATH`, call it via
+`bash <plugin dir>/bin/guster` (or `<plugin dir>/bin/guster` when executable —
+`bash` also works when an archive installer clears the execute bit) with the
+arguments exactly as written.
 
 ## When to use
 
@@ -106,9 +108,11 @@ doctor:
       reason: company-tracked doc, owned upstream
 ```
 
-`path` is optional; without it the whole rule is waived. Every waiver needs
-a `reason` — a malformed block fails loud. A waiver greens the gate, not the
-score: waived findings stay visible in `doctor --json` and skip the exit
+`path` is optional (relative paths resolve against the hub root); without it
+the whole rule is waived. `rule` must be a doctor rule name (such as
+`broken-pointer`, not a `CTX-XX` spec id) and every waiver needs a `reason` —
+an unknown rule or malformed block fails loud. A waiver greens the gate, not
+the score: waived findings stay visible in `doctor --json` and skip the exit
 code, but CHI is computed before waivers apply — waive only what you cannot fix.
 
 ## Format spec

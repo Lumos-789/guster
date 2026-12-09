@@ -6,17 +6,13 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .discover import default_roots
-from .util import is_under, load_json_strict, now_iso, unique_suffix, write_private, write_text
+from .config import ConfigError, default_roots, load_config, parse_hub, parse_roots, parse_zones
+from .layout import resolve_hub_layout
+from .util import is_under, now_iso, unique_suffix, write_private, write_text
 
 
 class ApplyError(RuntimeError):
     pass
-
-
-class ConfigError(ValueError):
-    """Invalid or unreadable config.json: exit-code contract treats these as
-    tool/config errors (exit 1), not plan refusals (exit 4)."""
 
 
 BACKUPS_KEEP = 10
@@ -50,63 +46,31 @@ def prune_backups(state_dir: Path, keep: int = BACKUPS_KEEP) -> List[str]:
     return removed
 
 
-def _config_roots(raw: Any, config_path: Path) -> List[Path]:
-    """Same discipline as cli.parse_roots: a list of existing absolute directories;
-    anything else is a config error, never silently widened into a write boundary."""
-    if not isinstance(raw, list):
-        raise ConfigError(
-            f"Guster config 'roots' must be a list of absolute paths, "
-            f"got {type(raw).__name__}: {config_path}"
-        )
-    if not raw:
-        raise ConfigError(f"Guster config 'roots' must list at least one path: {config_path}")
-    roots: List[Path] = []
-    for item in raw:
-        if not isinstance(item, str) or not item.strip():
-            raise ConfigError(
-                f"Guster config 'roots' entries must be non-empty strings: {item!r} in {config_path}"
-            )
-        path = Path(item).expanduser()
-        if not path.is_absolute():
-            raise ConfigError(
-                f"Guster config 'roots' entries must be absolute paths: {item!r} in {config_path}"
-            )
-        if not path.exists():
-            raise ConfigError(f"workspace root does not exist: {path.resolve()}")
-        if not path.is_dir():
-            raise ConfigError(f"workspace root is not a directory: {path.resolve()}")
-        roots.append(path)
-    return roots
-
-
 def allowed_bases(state_dir: Path, extra_bases: Optional[Sequence[Path]] = None) -> List[Path]:
-    """Directories a plan may write into: the state dir, the configured workspace
-    roots (auto-detected defaults when the config names none), the attached hub
-    (config "hub" key, written by `guster hub attach`) and any caller-declared
-    extra bases (e.g. the project being initialized)."""
+    """Directories a plan may write into: state dir, configured roots (or defaults),
+    declared zones, attached hub plus its external sections, and caller extra_bases."""
     bases: List[Path] = [state_dir]
     config_path = state_dir / "config.json"
-    data, error = load_json_strict(config_path)
-    if error is not None:
-        raise ConfigError(f"cannot read Guster config {config_path}: {error}")
-    if data is not None and not isinstance(data, dict):
-        raise ConfigError(f"Guster config must be a JSON object: {config_path}")
-    if data is not None and "roots" in data:
-        bases.extend(_config_roots(data["roots"], config_path))
+    data = load_config(config_path)
+    if "roots" in data:
+        bases.extend(parse_roots(data["roots"], config_path))
     else:
         bases.extend(default_roots(Path.home()))
-    if data is not None and "hub" in data:
-        raw_hub = data["hub"]
-        if not isinstance(raw_hub, str) or not raw_hub.strip():
-            raise ConfigError(f"Guster config 'hub' must be a path string: {config_path}")
-        hub = Path(raw_hub).expanduser()
-        if not hub.is_absolute():
-            raise ConfigError(
-                f"Guster config 'hub' must be an absolute path: {raw_hub!r} in {config_path}"
-            )
-        if not hub.is_dir():
-            raise ConfigError(f"hub path from config is not a directory: {hub.resolve()}")
+    if "zones" in data:
+        for item in parse_zones(data["zones"], config_path):
+            bases.append(Path(item["path"]).expanduser())
+    if "hub" in data:
+        hub = parse_hub(data["hub"], config_path, require_dir=True)
         bases.append(hub)
+        if os.path.isfile(hub / "hub.yaml"):
+            try:
+                layout = resolve_hub_layout(hub)
+            except ValueError:
+                layout = {}
+            hub_resolved = hub.resolve()
+            for section in layout.values():
+                if section != hub_resolved and hub_resolved not in section.parents:
+                    bases.append(section)
     bases.extend(extra_bases or [])
     return bases
 
@@ -463,22 +427,15 @@ def init_home(
             }
         )
     else:
-        # A broken config must not turn `guster init --root <path>` into a
-        # success-shaped no-op: validate it or refuse loudly.
-        data, error = load_json_strict(config_path)
-        reason = error
-        if reason is None and not isinstance(data, dict):
-            reason = f"config must be a JSON object, got {type(data).__name__}"
-        if reason is None and "roots" in data:
-            try:
-                _config_roots(data["roots"], config_path)
-            except ValueError as exc:
-                reason = str(exc)
-        if reason is not None:
+        try:
+            data = load_config(config_path)
+            if "roots" in data:
+                parse_roots(data["roots"], config_path)
+        except ConfigError as exc:
             raise ValueError(
-                f"config exists but invalid ({reason}); fix or remove {config_path} "
+                f"config exists but invalid ({exc}); fix or remove {config_path} "
                 "then re-run `guster init --root <path>`"
-            )
+            ) from exc
         existing = list(data["roots"]) if "roots" in data else []
         if not existing and roots is None:
             roots = default_roots(resolved_home)

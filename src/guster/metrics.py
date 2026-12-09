@@ -168,6 +168,7 @@ def compute_metrics(registry: Dict[str, Any], policy_result: Dict[str, Any]) -> 
             "state_docs_fresh_from_mtime": int(stats.get("state_docs_fresh_from_mtime", 0)),
             "pointers_checked": int(stats.get("pointers_checked", 0)),
             "pointers_valid": int(stats.get("pointers_valid", 0)),
+            "pointers_unverified": int(stats.get("pointers_unverified", 0)),
             "broken_pointers": int(stats.get("broken_pointers", 0)),
             "naked_pointers": int(stats.get("naked_pointers", 0)),
             "pointer_files_total": int(stats.get("pointer_files_total", 0)),

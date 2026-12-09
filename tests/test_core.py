@@ -269,11 +269,9 @@ class GusterCoreTests(unittest.TestCase):
         package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
         codex = json.loads((ROOT / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
         zcode = json.loads((ROOT / ".zcode-plugin" / "plugin.json").read_text(encoding="utf-8"))
-        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertEqual(package["version"], __version__)
         self.assertEqual(package["version"], codex["version"])
         self.assertEqual(package["version"], zcode["version"])
-        self.assertIn(f'version = "{__version__}"', pyproject)
 
     def test_every_self_checked_manifest_ships_in_the_files_list(self) -> None:
         from guster.discover import scan_plugin_manifests

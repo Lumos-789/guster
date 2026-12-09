@@ -22,8 +22,10 @@ that writes the document.
 - **YAML front-matter** — the `---`-delimited metadata block; the de-facto
   standard Jekyll, Hugo and Gray Matter share. CTX-09 rides it rather than
   inventing a note format.
-- **Stable rule IDs** (markdownlint) — rules are numbered, cited by findings
-  and waivers, and only change meaning on a spec_version bump.
+- **Stable rule IDs** (markdownlint) — spec rules are numbered `CTX-01..11`
+  and only change meaning on a spec_version bump; findings report and
+  `doctor.waivers` match the doctor **rule name** (e.g. `broken-pointer`), not
+  the `CTX-XX` spec id.
 
 ## Rules
 
@@ -169,5 +171,5 @@ When creating or moving a context asset:
 ## Versioning
 
 Additive changes keep spec_version; a rule that changes meaning bumps it and
-gets a CHANGELOG entry. Findings cite rule IDs, waivers accept them, so a
-spec change never silently re-targets an existing waiver.
+gets a CHANGELOG entry. Doctor rule names stay stable across additive updates
+so waivers never silently re-target an existing finding.

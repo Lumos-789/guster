@@ -428,8 +428,7 @@ class JsonEnvelopeContracts(ContractTestCase):
     def test_credentials_json_is_parseable(self) -> None:
         code, out, err = self.run_cli(
             [
-                "credentials", "--root", str(self.fx.workspace), "--hub", str(self.fx.hub),
-                "--json", "--state-dir", str(self.fx.state),
+                "credentials", "--json", "--state-dir", str(self.fx.state),
             ]
         )
         self.assertEqual(code, 0, err)
@@ -687,7 +686,7 @@ class InitCompletesARootlessConfigContracts(ContractTestCase):
             ["init", "--root", str(self.fx.workspace), "--yes", "--state-dir", str(state)]
         )
         self.assertEqual(code, 1)
-        self.assertIn("hub path from config is not a directory", err)
+        self.assertIn("hub directory does not exist", err)
         self.assertEqual((state / "config.json").read_text(encoding="utf-8"), payload)
 
 

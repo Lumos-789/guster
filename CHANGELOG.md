@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.10.0 — 2026-12-09
+
+- **Per-target scope filtering and waivers for aggregated findings.** Multi-file
+  rules (`secret-outside-root`, `secret-undeclared`, `orphan-knowledge`,
+  `knowledge-stale`, `stale-state`, `registry-drift` unregistered projects)
+  previously matched scope and path waivers only against their first
+  representative path — a zone `.env` could hide an in-scope project's
+  `secret-outside-root` in `--root` runs (exit 0 instead of 2), and waiving one
+  file silently waived every unwaived sibling in the same group. Targets are now
+  partitioned by scope and waiver individually before aggregation.
+- **Clean `knowledge-stale` path and strict waiver validation.** `knowledge-stale`
+  now puts the real file path in `finding.path` (instead of appending
+  `(updated YYYY-MM-DD)`), so file-level waivers and `plan findings` checklists
+  work. `doctor.waivers` in `hub.yaml` now validates rule names against a single
+  rule registry (`src/guster/rules.py`) — unknown names or `CTX-XX` IDs fail
+  loud instead of silently doing nothing — and resolves relative waiver paths
+  against the hub root instead of the caller's working directory.
+- **Unified YAML subset helper (`yaml_lite.py`).** Inline `#` comments are now
+  stripped consistently across `hub.yaml` (`paths`, `governance_docs`,
+  `doctor.waivers`), `knowledge/v1` headers (fixing `see_also: []  # ...` copied
+  from the shipped skeleton) and `register/v1` rows; `load_waivers` only enters
+  `waivers:` inside a top-level `doctor:` block.
+- **`apply` write boundaries cover declared zones and external hub sections.**
+  Plans targeting files inside configured `zones` or schema-2 external hub
+  sections are no longer refused at preflight.
+- **CLI contract tightening & UX consistency (breaking for ignored flags).**
+  - Non-scan commands (`zones`, `plan move`, `apply`, `hub`, `credentials`, and
+    `init` for `--scope`/`--hub`) no longer silently accept ignored scan flags;
+    `argparse` rejects them with exit 2.
+  - `status --quiet` now suppresses output; fresh `status` no longer prints CHI
+    twice; `auto_roots` banner still shows after `hub init` before `init --root`
+    pins roots.
+  - `check --json` now includes `"trend"`, matching `score --trend --json`.
+  - `export --json` acts as `--format json`; unreadable or non-UTF-8
+    `metrics.jsonl` no longer crashes `status` / `score --trend` / `check`.
+  - Markdown report summary excludes workspace containers from the
+    "projects without `.agents/`" count and omits the `.agents/` line in hub
+    scope.
+  - Bare relative pointers whose first segment exists in no anchor are now
+    counted as `pointers_unverified` and surfaced in the Markdown report instead
+    of vanishing silently after a directory move.
+  - `is_indexed` disambiguates same-named files across subzones and tolerates
+    Markdown `#anchor` and `"title"` link suffixes.
+- **Archive-safe skill invocation & packaging cleanup.** Both `SKILL.md` files
+  document `bash <plugin dir>/bin/guster` so installs from zip archives that
+  clear the execute bit (`0644`) work out of the box; README adds `mkdir -p
+  ~/.local/bin` and uninstall cleanup notes; removed the non-functional
+  `pyproject.toml`.
+- **Architecture refactor (single-responsibility modules, all ≤602 lines).**
+  Consolidated `config.json` validation into `src/guster/config.py`, centralized
+  rules into `src/guster/rules.py`, and split `util.py`, `discover.py`,
+  `policy.py` and `cli.py` into focused modules while keeping top-level module
+  exports backward-compatible.
+
 ## 0.9.8 — 2026-12-06
 
 - **Unreadable directories are reported, not skipped.** Only the two file

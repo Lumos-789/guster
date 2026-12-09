@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set
 
 from . import __version__
+from .rules import RULE_ACTION_HINTS
 from .util import human_bytes, now_iso
 
 
@@ -14,35 +15,6 @@ SEVERITY_LABEL = {
     "medium": "MEDIUM",
     "low": "LOW",
     "info": "INFO",
-}
-RULE_ACTION_HINTS = {
-    "secret-in-git": "rotate the exposed credential, then remove it from the git index/history",
-    "secret-inline": "replace inline tokens with environment references and rotate them",
-    "secret-outside-root": "register or move unregistered credential files into the canonical root",
-    "secret-undeclared": "register credential files in ~/.agents/credentials/registry.md",
-    "secret-missing": "rotate or drop stale credential registry rows",
-    "broken-pointer": "fix the pointer path or replace it with a when-to-read pointer",
-    "naked-pointer": "wrap naked paths in a link or inline code (CTX-03)",
-    "misplaced-artifact": "move task bundles under a standard slot (`guster plan move`)",
-    "stale-state": "refresh verified_at on state documents or archive them",
-    "orphan-knowledge": "index knowledge files in their README, or delete them",
-    "duplicate-canonical": "keep one canonical home and turn the rest into pointers",
-    "skill-budget": "trim skill descriptions to one trigger sentence",
-    "skill-copy-drift": "make drifted skill copies byte-identical",
-    "resident-budget": "demote resident detail into knowledge or skills",
-    "registry-drift": "reconcile the register rows with scanned projects (CTX-10)",
-    "registry-format": "fix the register/v1 header and rows (unique id, spec.path, dates)",
-    "knowledge-format": "fix knowledge/v1 metadata per the CTX-11 contract, or drop the schema header",
-    "see-also-broken": "point see_also at existing ids, or drop the stale reference",
-    "duplicate-knowledge-id": "merge the files or split the ids so each id has one home",
-    "knowledge-stale": "re-verify and bump `updated`, or set status dormant/archived",
-    "hub-manifest-missing": "point the hub config at a real hub (`guster hub init`)",
-    "note-header-malformed": "fix note front-matter (type key + machine-readable date)",
-    "git-unavailable": "make git answer for the failing repositories (the finding names the cause)",
-    "tmp-overdue": "archive or delete overdue files in .agents/tmp",
-    "governance-overlap": "reduce competing frameworks to one primary document",
-    "host-manifest-drift": "repair the missing or damaged manifest, or synchronize plugin manifest versions",
-    "scan-incomplete": "restore read access to the unreadable directories, then re-run the scan",
 }
 
 
@@ -120,25 +92,27 @@ def render_report(
     lines.append(f"> Generated: {metric_result.get('generated_at', now_iso())}")
     if workspaces:
         lines.append(f"> Workspaces: {', '.join(workspaces)}")
-    if registry.get("unconfigured"):
-        if registry.get("auto_roots") and workspaces:
-            lines.append(
-                f"> **Unconfigured:** auto-scanning {', '.join(workspaces)} — "
-                "run `guster init` to pin these roots."
-            )
-        if not registry.get("hub"):
-            lines.append("> **No hub attached** — run `guster hub init` to create one.")
+    if registry.get("auto_roots") and workspaces:
+        lines.append(
+            f"> **Unconfigured:** auto-scanning {', '.join(workspaces)} — "
+            "run `guster init` to pin these roots."
+        )
+    if registry.get("unconfigured") and not registry.get("hub"):
+        lines.append("> **No hub attached** — run `guster hub init` to create one.")
     lines.append("")
     lines.append("## Summary")
     lines.append("")
     lines.append(projects_line)
-    projects_total = int(summary.get("projects", 0))
-    agents_dirs = int(summary.get("agents_dirs", 0))
-    lines.append(
-        f"- `.agents/` dirs: **{agents_dirs}** "
-        f"(with index: {summary.get('agents_with_index', 0)}); "
-        f"projects without one: {max(0, projects_total - agents_dirs)}"
-    )
+    if scope != "hub":
+        non_container_projects = max(
+            0, int(summary.get("projects", 0)) - int(summary.get("containers", 0))
+        )
+        agents_dirs = int(summary.get("agents_dirs", 0))
+        lines.append(
+            f"- `.agents/` dirs: **{agents_dirs}** "
+            f"(with index: {summary.get('agents_with_index', 0)}); "
+            f"projects without one: {max(0, non_container_projects - agents_dirs)}"
+        )
     lines.append(
         f"- Skills: **{summary.get('skills', 0)}** unique / "
         f"**{summary.get('skill_copies', 0)}** copies"
@@ -235,6 +209,13 @@ def render_report(
             "across scopes with different coverage._"
         )
         lines.append("")
+    if raw.get("pointers_unverified", 0):
+        lines.append(
+            f"_Unverified bare relative pointers (first segment absent from every anchor, "
+            f"not counted in PHR): {raw.get('pointers_unverified')} — "
+            "use `./` or repo-relative paths if these refer to local files._"
+        )
+        lines.append("")
     if raw.get("pointer_files_total", 0) > raw.get("pointer_files_scanned", 0):
         lines.append(
             f"_Pointer scan covered {raw.get('pointer_files_scanned')} of "
@@ -320,15 +301,14 @@ def render_status(registry: Dict[str, Any], metric_result: Optional[Dict[str, An
                 for item in zones
             )
         )
-    if registry.get("unconfigured"):
-        if registry.get("auto_roots") and registry.get("workspaces"):
-            lines.append(
-                "note: no config yet — auto-scanning "
-                + ", ".join(registry["workspaces"])
-                + "; run `guster init` to pin roots"
-            )
-        if not registry.get("hub"):
-            lines.append("note: no hub attached; run `guster hub init` to create one")
+    if registry.get("auto_roots") and registry.get("workspaces"):
+        lines.append(
+            "note: no roots pinned yet — auto-scanning "
+            + ", ".join(registry["workspaces"])
+            + "; run `guster init` to pin roots"
+        )
+    if registry.get("unconfigured") and not registry.get("hub"):
+        lines.append("note: no hub attached; run `guster hub init` to create one")
     state_dir = registry.get("state_dir")
     if state_dir and Path(state_dir).parent.name == "scoped":
         lines.append(f"scope: {registry.get('scope', 'machine')} (state: {state_dir})")
