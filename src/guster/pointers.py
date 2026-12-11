@@ -151,6 +151,39 @@ def _strip_pointer(pointer: str) -> str:
     return pointer
 
 
+_HISTORICAL_RETIRED_RE = re.compile(
+    r"(?:已删|已移除|已废弃|已退役|removed|deleted|retired|deprecated)", re.IGNORECASE
+)
+_GENERIC_AGENTS_CONVENTION_RE = re.compile(r"^\.agents/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]*)*$")
+
+
+def _is_generic_project_agents_convention(
+    cleaned: str, base_file: Path, hub: Optional[Path]
+) -> bool:
+    if not _GENERIC_AGENTS_CONVENTION_RE.match(cleaned):
+        return False
+    if base_file.name not in {"AGENTS.md", "CLAUDE.md", "README.md"}:
+        return False
+    if hub is not None:
+        try:
+            if base_file.parent.resolve() == hub.expanduser().resolve():
+                return True
+        except OSError:
+            pass
+    return not os.path.isdir(base_file.parent / ".agents")
+
+
+def _is_historical_prose(line: str, candidate: str) -> bool:
+    idx = line.find(candidate)
+    if idx < 0:
+        return False
+    window = line[max(0, idx - 24) : min(len(line), idx + len(candidate) + 28)]
+    if _HISTORICAL_RETIRED_RE.search(window):
+        return True
+    before = line[max(0, idx - 12) : idx]
+    return bool(re.search(r"(?:原|旧|formerly|previously)\s*[`'\"]*$", before, re.IGNORECASE))
+
+
 def extract_pointers(text: str) -> List[str]:
     text = strip_frontmatter(text)
     text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
@@ -164,7 +197,10 @@ def extract_pointers(text: str) -> List[str]:
         add(match.group(1).strip())
     for match in re.finditer(r"`([^`\n]+)`", text):
         candidate = match.group(1).strip()
-        if candidate.startswith("~/") and _is_remote_command(_line_at(text, match.start())):
+        line = _line_at(text, match.start())
+        if candidate.startswith("~/") and _is_remote_command(line):
+            continue
+        if candidate.endswith("/") and _is_historical_prose(line, candidate):
             continue
         add(candidate)
     return pointers
@@ -223,6 +259,8 @@ def resolve_pointer_status(
         return expanded, False
     if cleaned.startswith(("./", "../")):
         return (base_file.parent / expanded).resolve(), False
+    if _is_generic_project_agents_convention(cleaned, base_file, hub):
+        return None, False
     anchor = cleaned.split("/", 1)[0]
     anchors: List[Path] = [base_file.parent]
     repo_root = find_repo_root(base_file.parent)

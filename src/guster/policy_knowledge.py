@@ -62,14 +62,18 @@ def check_knowledge_index(
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     findings: List[Dict[str, Any]] = []
     knowledge = [item for item in artifacts if item.get("kind") == "knowledge"]
-    stats["knowledge_total"] = len(knowledge)
+    indexable = [
+        item
+        for item in knowledge
+        if Path(item["path"]).name.lower() not in COMMON_KNOWLEDGE_NAMES
+        and item.get("indexed") is not None
+    ]
+    stats["knowledge_total"] = len(indexable)
     orphan_groups: Dict[str, List[Dict[str, Any]]] = {}
-    for item in knowledge:
+    for item in indexable:
         if item.get("indexed") is True:
             stats["knowledge_indexed"] += 1
         elif item.get("indexed") is False:
-            if Path(item["path"]).name.lower() in COMMON_KNOWLEDGE_NAMES:
-                continue
             orphan_groups.setdefault(item.get("scope", "unknown"), []).append(item)
 
     for orphan_scope, items in orphan_groups.items():

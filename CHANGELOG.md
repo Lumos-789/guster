@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.11.0 — 2026-12-12
+
+- **Bytecode-free plugin execution & `.gitignore` hygiene.** `bin/guster` now
+  invokes Python with `PYTHONDONTWRITEBYTECODE=1` and `-B`, so running inside a
+  read-only or byte-verified plugin cache (`~/.zcode/cli/plugins/cache/...` or
+  `~/.codex/plugins/cache/...`) never writes `__pycache__/*.pyc` files. Added
+  `.v2c/`, `.video_agent/` and `.agents/plugins/marketplace.json` rules to
+  `.gitignore`.
+- **Nested git-root discovery inside Hub repositories & clean `hub/projects/`
+  boundaries.** When a Hub itself is a git repository under configured `roots`,
+  `find_git_roots()` records the Hub root and continues descending into project
+  and tool containers (skipping Hub non-project trees such as `knowledge/`,
+  `register/`, `reports/`, `handoff/`, `output/`, `archive/`, `tmp/`), so nested
+  repositories are discovered instead of collapsing `PCR`/`ICR` and triggering
+  false `registry-drift` unscanned rows. `scan_hub_knowledge()` prunes
+  registered project workspaces and untracked non-card directories under
+  `hub/projects/`, and exempts subdirectory `README.md`/`AGENTS.md`/`index.md`/
+  `SKILL.md` files from the `knowledge_total` ICR denominator.
+- **Plugin-installed skills in `scan_skills`, RBR breakdown & shadow collision
+  detection (`skill-plugin-shadow`).** `scan_skills()` now discovers enabled
+  ZCode (`~/.zcode/cli/plugins/installed_plugins.json`) and Codex
+  (`~/.codex/config.toml` + `~/.codex/plugins/cache/`) plugin skills plus
+  `~/.config/<tool>/assets/skills` when present. `skill-budget` reports the
+  host-vs-plugin description character breakdown, and `skill-plugin-shadow`
+  flags loose host skill directories that shadow an enabled plugin skill of the
+  same name.
+- **Flexible `.agents/` contract, full `register/v1` sibling validation, pointer
+  hygiene & configurable resident budget.**
+  - Recognized `.agents/` top-level entries now include `todos.yaml`,
+    `todos.yml`, `todos.md`, `spec.md`, `mabb/`, `openspec/` and `plugins/`,
+    plus optional `doctor.extra_agents_slots` in `config.json`.
+  - `register/v1` now validates `ports.yaml`, `launchd.yaml`, `mini-pc.yaml` and
+    `servers.yaml` envelopes, dates, status vocabularies, required `spec` keys
+    and `launchd` `spec.host` cross-references instead of emitting `info`
+    unvalidated-kind noise; planned pre-repo rows in `register/projects.yaml`
+    and covered non-git workspaces under Hub/roots/zones no longer raise false
+    `registry-drift`.
+  - Pointer extraction ignores retired directory mentions in historical prose
+    and generic `.agents/<slot>` conventions inside a Hub root `AGENTS.md`.
+  - Added optional `doctor.resident_byte_budget` in `config.json` (default
+    `20000`).
+- **Agent-oriented filtering, compact output, `guster state prune` & multiline
+  `SKILL.md` frontmatter in `index.js`.**
+  - `doctor` and `check` accept `--severity <threshold|csv>`, `--rule <csv>`,
+    `--limit <N>` and `--compact` (human one-line summary + findings, or
+    minified JSON with `--json`); exit codes reflect the filtered findings.
+  - Added `guster state prune` (`--dry-run`, `--keep-days`, `--keep-plans`,
+    `--max-metrics-lines`, `--json`) to clean stale `scoped/<hash>/` dirs, old
+    plans/backups and compact `metrics.jsonl`.
+  - Deduplicated scan + evaluation orchestration across `doctor`, `score`,
+    `check`, `plan findings` and `export`.
+  - Fixed `parseFrontmatter` in `index.js` to support YAML folded (`>`, `>-`)
+    and literal (`|`, `|-`) multiline blocks.
+- **Tri-host manifests & repo-root marketplace definitions.** Added repo-root
+  `marketplace.json` (with relative `./assets/guster/icon.png`),
+  `.agents/plugins/marketplace.json`, `assets/guster/` in `package.json` `files`,
+  and complete Codex `interface` fields in `.codex-plugin/plugin.json`.
+
 ## 0.10.0 — 2026-12-09
 
 - **Per-target scope filtering and waivers for aggregated findings.** Multi-file

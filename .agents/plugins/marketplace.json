@@ -1,0 +1,20 @@
+{
+  "name": "guster",
+  "interface": {
+    "displayName": "Guster"
+  },
+  "plugins": [
+    {
+      "name": "guster",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

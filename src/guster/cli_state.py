@@ -16,6 +16,7 @@ from .config import (
     default_roots,
     default_state_dir,
     load_config,
+    parse_doctor_config,
     parse_hub,
     parse_max_depth,
     parse_roots,
@@ -87,6 +88,7 @@ def build_config(args: argparse.Namespace) -> ScanConfig:
 
     plugin_root = Path(__file__).resolve().parents[2]
     zones = parse_zones(local.get("zones", []), config_path)
+    resident_budget, extra_slots = parse_doctor_config(local.get("doctor"), config_path)
 
     return ScanConfig(
         home=home,
@@ -99,6 +101,8 @@ def build_config(args: argparse.Namespace) -> ScanConfig:
         zones=zones,
         unconfigured=unconfigured,
         auto_roots=auto_roots,
+        resident_byte_budget=resident_budget,
+        extra_agents_slots=extra_slots,
     )
 
 
@@ -177,6 +181,118 @@ def evaluate(
     )
     metric_result = compute_metrics(registry, policy_result)
     return {"policy": policy_result, "metrics": metric_result}
+
+
+def scan_and_evaluate(
+    args: argparse.Namespace,
+    *,
+    write_registry: bool = True,
+    write_policy: bool = False,
+    write_metric: bool = False,
+) -> Tuple[ScanConfig, Dict[str, Any], Dict[str, Any]]:
+    config = build_config(args)
+    registry, previous, baseline_error = do_scan(config, write=write_registry)
+    result = evaluate(
+        registry, config, previous_registry=previous, previous_error=baseline_error
+    )
+    if write_policy:
+        write_findings(config, result["policy"])
+    if write_metric:
+        append_metric(config, result["metrics"])
+    return config, registry, result
+
+
+class CliUsageError(ValueError):
+    """Invalid CLI option values that must fail fast with exit code 2."""
+
+
+def parse_filter_flags(
+    severity: Optional[str] = None,
+    rule: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> Tuple[Optional[set], Optional[set], Optional[int]]:
+    from .policy_common import SEVERITY_ORDER
+    from .rules import RULES_BY_NAME
+
+    allowed_severities: Optional[set] = None
+    if severity is not None:
+        parts = [part.strip().lower() for part in severity.split(",") if part.strip()]
+        if not parts:
+            raise CliUsageError("--severity must not be empty")
+        for part in parts:
+            if part not in SEVERITY_ORDER:
+                raise CliUsageError(
+                    f"unknown severity {part!r}; expected one of {', '.join(SEVERITY_ORDER)}"
+                )
+        if len(parts) == 1:
+            threshold = SEVERITY_ORDER[parts[0]]
+            allowed_severities = {lvl for lvl, rank in SEVERITY_ORDER.items() if rank <= threshold}
+        else:
+            allowed_severities = set(parts)
+
+    allowed_rules: Optional[set] = None
+    if rule is not None:
+        parts = [part.strip() for part in rule.split(",") if part.strip()]
+        if not parts:
+            raise CliUsageError("--rule must not be empty")
+        unknown = [part for part in parts if part not in RULES_BY_NAME]
+        if unknown:
+            raise CliUsageError(
+                f"unknown rule {unknown[0]!r}; valid rules: {', '.join(sorted(RULES_BY_NAME))}"
+            )
+        allowed_rules = set(parts)
+
+    if limit is not None and limit <= 0:
+        raise CliUsageError("--limit must be a positive integer")
+
+    return allowed_severities, allowed_rules, limit
+
+
+def validate_prune_flags(
+    keep_days: int = 14,
+    keep_plans: int = 20,
+    max_metrics_lines: int = 500,
+) -> None:
+    if keep_days < 0:
+        raise CliUsageError("--keep-days must be >= 0")
+    if keep_plans < 0:
+        raise CliUsageError("--keep-plans must be >= 0")
+    if max_metrics_lines < 0:
+        raise CliUsageError("--max-metrics-lines must be >= 0")
+
+
+def filter_policy_result(
+    policy_result: Dict[str, Any],
+    *,
+    severity: Optional[str] = None,
+    rule: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    allowed_severities, allowed_rules, checked_limit = parse_filter_flags(
+        severity=severity, rule=rule, limit=limit
+    )
+    filtered = list(policy_result.get("findings", []))
+    total_before = len(filtered)
+    is_filtered = bool(allowed_severities is not None or allowed_rules is not None)
+    if allowed_severities is not None:
+        filtered = [item for item in filtered if item.get("severity") in allowed_severities]
+    if allowed_rules is not None:
+        filtered = [item for item in filtered if item.get("rule") in allowed_rules]
+    matched = list(filtered)
+    if checked_limit is not None:
+        filtered = filtered[:checked_limit]
+    view = dict(policy_result)
+    view["findings"] = filtered
+    if is_filtered or checked_limit is not None:
+        view["filter"] = {
+            "severity": severity,
+            "rule": rule,
+            "limit": checked_limit,
+            "total_unfiltered": total_before,
+            "matched": len(matched),
+            "returned": len(filtered),
+        }
+    return view, matched
 
 
 def append_metric(config: ScanConfig, metric_result: Dict[str, Any]) -> None:
@@ -292,7 +408,7 @@ def print_scan_summary(registry: Dict[str, Any], config: ScanConfig) -> None:
     else:
         print(f"  projects:   {summary.get('projects', 0)}")
     print(f"  .agents:    {summary.get('agents_dirs', 0)} (indexed {summary.get('agents_with_index', 0)})")
-    skills_note = "" if config.scope == "hub" else " (user-level roots only)"
+    skills_note = "" if config.scope == "hub" else " (host + enabled plugin roots)"
     print(f"  skills:     {summary.get('skills', 0)} unique / {summary.get('skill_copies', 0)} copies{skills_note}")
     print(f"  knowledge:  {summary.get('knowledge', 0)}")
     print(f"  state:      {summary.get('state', 0)}")
@@ -308,3 +424,147 @@ def metrics_reference_line(config: ScanConfig) -> str:
     if os.path.isfile(reference):
         return f"Definitions & targets: {reference}"
     return "Definitions & targets: see the guster skill reference (metrics.md)"
+
+
+def _dir_bytes(path: Path) -> int:
+    if os.path.islink(path) or os.path.isfile(path):
+        try:
+            return os.lstat(path).st_size
+        except OSError:
+            return 0
+    total = 0
+    for cur, _dirs, files in os.walk(path):
+        for fname in files:
+            try:
+                total += os.lstat(Path(cur) / fname).st_size
+            except OSError:
+                continue
+    return total
+
+
+def _latest_tree_mtime(path: Path) -> float:
+    latest = os.lstat(path).st_mtime
+    for cur, dirs, files in os.walk(path):
+        cur_path = Path(cur)
+        latest = max(latest, os.lstat(cur_path).st_mtime)
+        for name in list(dirs) + list(files):
+            latest = max(latest, os.lstat(cur_path / name).st_mtime)
+    return latest
+
+
+def prune_state_dir(
+    state_dir: Path,
+    *,
+    dry_run: bool = False,
+    keep_days: int = 14,
+    keep_plans: int = 20,
+    max_metrics_lines: int = 500,
+) -> Dict[str, Any]:
+    import shutil
+    import time
+
+    validate_prune_flags(keep_days, keep_plans, max_metrics_lines)
+    cutoff = time.time() - (keep_days * 86400.0)
+    scoped_removed: List[str] = []
+    plans_removed: List[str] = []
+    backups_removed: List[str] = []
+    bytes_freed = 0
+
+    def _run_prune() -> Tuple[int, int, int]:
+        nonlocal bytes_freed
+        scoped_dir = state_dir / "scoped"
+        if os.path.isdir(scoped_dir):
+            for entry in sorted(scoped_dir.iterdir()):
+                if not entry.is_dir() or os.path.islink(entry):
+                    continue
+                latest_mtime = _latest_tree_mtime(entry)
+                if latest_mtime < cutoff:
+                    size = _dir_bytes(entry)
+                    if not dry_run:
+                        shutil.rmtree(entry)
+                    bytes_freed += size
+                    scoped_removed.append(str(entry))
+
+        plans_dir = state_dir / "plans"
+        if os.path.isdir(plans_dir):
+            plan_files = sorted(
+                (p for p in plans_dir.iterdir() if p.is_file() and p.suffix.lower() == ".json"),
+                key=lambda item: item.stat().st_mtime,
+                reverse=True,
+            )
+            for index, plan_file in enumerate(plan_files):
+                st = plan_file.stat()
+                if index >= keep_plans or st.st_mtime < cutoff:
+                    if not dry_run:
+                        plan_file.unlink()
+                    bytes_freed += st.st_size
+                    plans_removed.append(str(plan_file))
+
+        backups_dir = state_dir / "backups"
+        if os.path.isdir(backups_dir):
+            for entry in sorted(backups_dir.iterdir()):
+                mtime = os.lstat(entry).st_mtime
+                if mtime < cutoff:
+                    size = _dir_bytes(entry)
+                    if not dry_run:
+                        if entry.is_dir() and not entry.is_symlink():
+                            shutil.rmtree(entry)
+                        else:
+                            entry.unlink()
+                    bytes_freed += size
+                    backups_removed.append(str(entry))
+
+        metrics_before = 0
+        metrics_after = 0
+        metrics_path = state_dir / "metrics.jsonl"
+        if os.path.isfile(metrics_path):
+            old_size = metrics_path.stat().st_size
+            raw_lines = metrics_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            non_empty = [line for line in raw_lines if line.strip()]
+            metrics_before = len(non_empty)
+            valid_lines: List[str] = []
+            for line in non_empty:
+                try:
+                    parsed = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(parsed, dict):
+                    valid_lines.append(json.dumps(parsed, ensure_ascii=False))
+            kept = valid_lines[-max_metrics_lines:] if max_metrics_lines > 0 else []
+            metrics_after = len(kept)
+            new_content = ("\n".join(kept) + "\n") if kept else ""
+            new_size = len(new_content.encode("utf-8"))
+            if metrics_after != metrics_before or new_size < old_size:
+                if not dry_run:
+                    from .util import write_private
+
+                    write_private(metrics_path, new_content)
+                bytes_freed += max(0, old_size - new_size)
+        return metrics_before, metrics_after, max(0, metrics_before - metrics_after)
+
+    if not dry_run and os.path.isdir(state_dir):
+        with state_lock(state_dir):
+            m_before, m_after, m_dropped = _run_prune()
+    else:
+        m_before, m_after, m_dropped = _run_prune()
+
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "state_dir": str(state_dir),
+        "keep_days": keep_days,
+        "keep_plans": keep_plans,
+        "max_metrics_lines": max_metrics_lines,
+        "scoped_pruned": len(scoped_removed),
+        "plans_pruned": len(plans_removed),
+        "backups_pruned": len(backups_removed),
+        "metrics_lines_before": m_before,
+        "metrics_lines_after": m_after,
+        "metrics_lines_pruned": m_dropped,
+        "bytes_freed": bytes_freed,
+        "paths": {
+            "scoped": scoped_removed,
+            "plans": plans_removed,
+            "backups": backups_removed,
+        },
+    }

@@ -116,7 +116,7 @@ def render_report(
     lines.append(
         f"- Skills: **{summary.get('skills', 0)}** unique / "
         f"**{summary.get('skill_copies', 0)}** copies"
-        + ("" if scope == "hub" else " (user-level roots only)")
+        + ("" if scope == "hub" else " (host + enabled plugin roots)")
     )
     lines.append(
         f"- Knowledge: **{summary.get('knowledge', 0)}** files; "
@@ -230,8 +230,23 @@ def render_report(
     lines.append("")
     lines.append("## Findings")
     lines.append("")
+    filt = policy_result.get("filter")
+    if isinstance(filt, dict):
+        parts: List[str] = []
+        if filt.get("severity") is not None:
+            parts.append(f"severity={filt['severity']}")
+        if filt.get("rule") is not None:
+            parts.append(f"rule={filt['rule']}")
+        if filt.get("limit") is not None:
+            parts.append(f"limit={filt['limit']}")
+        lines.append(
+            f"> Filtered view ({', '.join(parts)}): showing **{filt.get('returned', len(findings))}** "
+            f"of **{filt.get('matched', len(findings))}** matched "
+            f"(**{filt.get('total_unfiltered', len(findings))}** total unfiltered)."
+        )
+        lines.append("")
     if not findings:
-        lines.append("No findings.")
+        lines.append("No findings matching active filters." if isinstance(filt, dict) else "No findings.")
     else:
         counts: Dict[str, int] = {}
         for item in findings:
@@ -316,7 +331,7 @@ def render_status(registry: Dict[str, Any], metric_result: Optional[Dict[str, An
         [
             f"projects: {projects}",
             f"skills: {summary.get('skills', 0)} unique / {summary.get('skill_copies', 0)} copies"
-            + ("" if registry.get("scope") == "hub" else " (user-level roots only)"),
+            + ("" if registry.get("scope") == "hub" else " (host + enabled plugin roots)"),
             f"knowledge: {summary.get('knowledge', 0)}",
             f"credentials: {summary.get('secret_files', 0)} files; {summary.get('inline_bearers', 0)} inline",
         ]
@@ -331,6 +346,36 @@ def render_status(registry: Dict[str, Any], metric_result: Optional[Dict[str, An
         stamp = metric_result.get("generated_at")
         suffix = f" (scored {stamp})" if stamp else ""
         lines.append(f"CHI: {'n/a' if chi is None else chi}{suffix}")
+    return "\n".join(lines)
+
+
+def render_compact_report(
+    policy_result: Dict[str, Any],
+    metric_result: Dict[str, Any],
+) -> str:
+    findings = policy_result.get("findings", [])
+    chi = metric_result.get("chi")
+    scope = metric_result.get("scope", "machine")
+    scores = metric_result.get("scores", {})
+    dims = metric_result.get("dims") or []
+    score_parts = [
+        f"{dim.upper()}={'n/a' if scores.get(dim) is None else scores.get(dim)}"
+        for dim in dims
+    ]
+    filt = policy_result.get("filter")
+    count_note = (
+        f"findings={len(findings)}/{filt['total_unfiltered']}"
+        if isinstance(filt, dict)
+        else f"findings={len(findings)}"
+    )
+    lines = [
+        f"CHI={'n/a' if chi is None else chi} ({scope}) | {' '.join(score_parts)} | {count_note}"
+    ]
+    for item in findings:
+        label = SEVERITY_LABEL.get(item.get("severity", ""), str(item.get("severity", "")))
+        fid = item.get("id", "F????")
+        path = item.get("path") or "-"
+        lines.append(f"{fid} [{label}] {item.get('rule')}: {path} — {item.get('message')}")
     return "\n".join(lines)
 
 

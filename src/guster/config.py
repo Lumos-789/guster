@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .probe import declared_entry
 from .util import load_json_strict
@@ -127,6 +127,39 @@ def parse_max_depth(raw: Any, config_path: Path) -> int:
             f"got {raw!r} ({type(raw).__name__}) in {config_path}"
         )
     return raw
+
+
+def parse_doctor_config(raw: Any, config_path: Path) -> Tuple[int, List[str]]:
+    if raw is None:
+        return 20_000, []
+    if not isinstance(raw, dict):
+        raise ConfigError(
+            f"Guster config 'doctor' must be a JSON object, "
+            f"got {type(raw).__name__}: {config_path}"
+        )
+    budget = raw.get("resident_byte_budget", 20_000)
+    if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
+        raise ConfigError(
+            f"Guster config 'doctor.resident_byte_budget' must be a positive integer, "
+            f"got {budget!r} ({type(budget).__name__}) in {config_path}"
+        )
+    extra_raw = raw.get("extra_agents_slots", [])
+    if not isinstance(extra_raw, list):
+        raise ConfigError(
+            f"Guster config 'doctor.extra_agents_slots' must be a list of strings, "
+            f"got {type(extra_raw).__name__}: {config_path}"
+        )
+    extra_slots: List[str] = []
+    for item in extra_raw:
+        if not isinstance(item, str) or not item.strip() or "/" in item or item in {".", ".."}:
+            raise ConfigError(
+                f"Guster config 'doctor.extra_agents_slots' entries must be non-empty top-level names: "
+                f"{item!r} in {config_path}"
+            )
+        cleaned = item.strip()
+        if cleaned not in extra_slots:
+            extra_slots.append(cleaned)
+    return budget, extra_slots
 
 
 def cli_roots(raw: Optional[Sequence[str]]) -> List[Path]:

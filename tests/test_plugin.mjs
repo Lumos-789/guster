@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { apply, inject, name } from "../index.js";
+import { apply, inject, name, parseFrontmatter } from "../index.js";
 
 function createAgent(registrations) {
   let active = true;
@@ -123,9 +123,30 @@ test("manifest versions stay in sync", () => {
   const codex = JSON.parse(
     readFileSync(new URL("../.codex-plugin/plugin.json", import.meta.url), "utf8"),
   );
+  const marketplace = JSON.parse(
+    readFileSync(new URL("../marketplace.json", import.meta.url), "utf8"),
+  );
   assert.equal(manifest.skills, "skills");
   assert.equal(manifest.version, packageJson.version);
   assert.equal(codex.version, packageJson.version);
+  assert.equal(marketplace.plugins[0].version, packageJson.version);
+  assert.equal(marketplace.plugins[0].icon, "./assets/guster/icon.png");
+});
+
+test("parseFrontmatter supports folded and literal multiline YAML descriptions", () => {
+  const folded = parseFrontmatter(
+    "---\nname: demo\ndescription: >-\n  First sentence\n  second part.\n---\n# Body\n",
+    "SKILL.md",
+  );
+  assert.equal(folded.header.name, "demo");
+  assert.equal(folded.header.description, "First sentence second part.");
+  assert.equal(folded.body, "# Body\n");
+
+  const literal = parseFrontmatter(
+    "---\nname: demo-lit\ndescription: |\n  Line one\n  Line two\n---\nBody",
+    "SKILL.md",
+  );
+  assert.equal(literal.header.description, "Line one\nLine two");
 });
 
 test("both skills tell the agent where the CLI lives", () => {

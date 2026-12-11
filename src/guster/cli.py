@@ -14,23 +14,29 @@ from .cli_ops import (
     cmd_hub,
     cmd_init,
     cmd_plan,
+    cmd_state,
     cmd_zones,
 )
 from .cli_state import (
+    CliUsageError,
     append_metric,
     build_config,
     do_scan,
     doctor_exit_code,
     ensure_state,
     evaluate,
+    filter_policy_result,
     last_metric,
     load_previous_registry,
     load_registry,
     metrics_reference_line,
+    parse_filter_flags,
     print_counts,
     print_scan_summary,
     print_trend,
+    prune_state_dir,
     registry_shape_error,
+    scan_and_evaluate,
     state_dir_from,
     trend_snapshots,
     write_findings,
@@ -46,7 +52,7 @@ from .config import (
 )
 from .executor import ApplyError
 from .metrics import metric_line
-from .report import render_report, render_status
+from .report import render_compact_report, render_report, render_status
 from .util import json_dumps
 
 
@@ -125,32 +131,61 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_doctor(args: argparse.Namespace) -> int:
-    config = build_config(args)
-    registry, previous, baseline_error = do_scan(config, write=not args.no_write)
-    result = evaluate(
-        registry, config, previous_registry=previous, previous_error=baseline_error
+def _add_filter_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--severity",
+        default=None,
+        help="Minimum severity threshold (critical|high|medium|low|info) or comma-separated levels.",
     )
-    policy_result = result["policy"]
-    if not args.no_write:
-        write_findings(config, policy_result)
-    findings = policy_result["findings"]
+    parser.add_argument(
+        "--rule",
+        default=None,
+        help="Filter findings by rule name (comma-separated).",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Maximum number of findings to emit.",
+    )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Emit one-line compact output per finding for low-token agent patrols.",
+    )
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    parse_filter_flags(severity=args.severity, rule=args.rule, limit=args.limit)
+    _, registry, result = scan_and_evaluate(
+        args,
+        write_registry=not args.no_write,
+        write_policy=not args.no_write,
+    )
+    policy_view, matched = filter_policy_result(
+        result["policy"],
+        severity=args.severity,
+        rule=args.rule,
+        limit=args.limit,
+    )
     if args.json:
-        print(json_dumps(policy_result))
+        print(json_dumps(policy_view, pretty=not args.compact))
     elif not args.quiet:
-        print(render_report(registry, policy_result, result["metrics"]))
-    return doctor_exit_code(findings)
+        if args.compact:
+            print(render_compact_report(policy_view, result["metrics"]))
+        else:
+            print(render_report(registry, policy_view, result["metrics"]))
+    return doctor_exit_code(matched)
 
 
 def cmd_score(args: argparse.Namespace) -> int:
-    config = build_config(args)
-    registry, previous, baseline_error = do_scan(config, write=not args.no_write)
-    result = evaluate(
-        registry, config, previous_registry=previous, previous_error=baseline_error
+    config, _, result = scan_and_evaluate(
+        args,
+        write_registry=not args.no_write,
+        write_metric=not args.no_write,
     )
     metric_result = result["metrics"]
-    if not args.no_write:
-        append_metric(config, metric_result)
     fail_reason: Optional[str] = None
     if args.fail_under is not None:
         chi = metric_result.get("chi")
@@ -197,30 +232,38 @@ def cmd_score(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    config = build_config(args)
-    registry, previous, baseline_error = do_scan(config, write=not args.no_write)
-    result = evaluate(
-        registry, config, previous_registry=previous, previous_error=baseline_error
+    parse_filter_flags(severity=args.severity, rule=args.rule, limit=args.limit)
+    config, registry, result = scan_and_evaluate(
+        args,
+        write_registry=not args.no_write,
+        write_policy=not args.no_write,
+        write_metric=not args.no_write,
     )
-    policy_result = result["policy"]
-    if not args.no_write:
-        write_findings(config, policy_result)
-        append_metric(config, result["metrics"])
+    policy_view, matched = filter_policy_result(
+        result["policy"],
+        severity=args.severity,
+        rule=args.rule,
+        limit=args.limit,
+    )
     snapshots = trend_snapshots(config)
     if args.json:
         print(
             json_dumps(
                 {
-                    "policy": policy_result,
+                    "policy": policy_view,
                     "metrics": result["metrics"],
                     "trend": snapshots,
-                }
+                },
+                pretty=not args.compact,
             )
         )
     elif not args.quiet:
-        print(render_report(registry, policy_result, result["metrics"]))
-        print_trend(snapshots)
-    return doctor_exit_code(policy_result["findings"])
+        if args.compact:
+            print(render_compact_report(policy_view, result["metrics"]))
+        else:
+            print(render_report(registry, policy_view, result["metrics"]))
+            print_trend(snapshots)
+    return doctor_exit_code(matched)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -246,6 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = subparsers.add_parser("doctor", parents=[scan_common], help="Run policy checks.")
     doctor.add_argument("--no-write", action="store_true", help="Do not write registry.json or findings.json.")
+    _add_filter_flags(doctor)
     doctor.set_defaults(func=cmd_doctor)
 
     score = subparsers.add_parser("score", parents=[scan_common], help="Compute metrics and CHI.")
@@ -266,6 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run scan, doctor and score --trend in one pass.",
     )
     check.add_argument("--no-write", action="store_true", help="Do not write registry, findings or metrics.")
+    _add_filter_flags(check)
     check.set_defaults(func=cmd_check)
 
     zones_parser = subparsers.add_parser("zones", help="List or manage configured machine zones.")
@@ -327,6 +372,24 @@ def build_parser() -> argparse.ArgumentParser:
     creds = subparsers.add_parser("credentials", parents=[io_common], help="List registered credentials by scope.")
     creds.set_defaults(func=cmd_credentials)
 
+    state_parser = subparsers.add_parser("state", help="Manage Guster's local state directory.")
+    state_sub = state_parser.add_subparsers(dest="state_action", required=True)
+    state_prune = state_sub.add_parser(
+        "prune",
+        parents=[io_common],
+        help="Prune stale scoped state directories, plans, backups and compact metrics.jsonl.",
+    )
+    state_prune.add_argument("--dry-run", action="store_true", help="Report counts and bytes without deleting.")
+    state_prune.add_argument("--keep-days", type=int, default=14, help="Retention age in days (default: 14).")
+    state_prune.add_argument("--keep-plans", type=int, default=20, help="Maximum recent plans to retain (default: 20).")
+    state_prune.add_argument(
+        "--max-metrics-lines",
+        type=int,
+        default=500,
+        help="Compact metrics.jsonl to the newest N valid snapshots (default: 500).",
+    )
+    state_prune.set_defaults(func=cmd_state)
+
     return parser
 
 
@@ -335,6 +398,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
+    except CliUsageError as exc:
+        if getattr(args, "json", False):
+            print(json_dumps({"ok": False, "error": str(exc)}))
+        else:
+            print(f"guster: error: {exc}", file=sys.stderr)
+        return 2
     except (ApplyError, OSError, ValueError) as exc:
         if getattr(args, "json", False):
             print(json_dumps({"ok": False, "error": str(exc)}))
@@ -357,12 +426,14 @@ __all__ = [
     "cmd_plan",
     "cmd_scan",
     "cmd_score",
+    "cmd_state",
     "cmd_status",
     "cmd_zones",
     "default_state_dir",
     "do_scan",
     "ensure_state",
     "evaluate",
+    "filter_policy_result",
     "last_metric",
     "load_config",
     "load_previous_registry",
@@ -374,8 +445,10 @@ __all__ = [
     "parse_zones",
     "print_counts",
     "print_scan_summary",
+    "prune_state_dir",
     "registry_shape_error",
     "resolve_root",
+    "scan_and_evaluate",
     "state_dir_from",
     "trend_snapshots",
     "write_findings",

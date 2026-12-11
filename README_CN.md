@@ -59,9 +59,10 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
 |---|---|
 | `guster status` | 查看插件版本、registry 和健康摘要 |
 | `guster scan` | 发现上下文资产并写 `registry.json` |
-| `guster doctor` | 跑规则并写 `findings.json` |
+| `guster doctor` | 跑规则并写 `findings.json`；支持 `--severity`、`--rule`、`--limit`、`--compact` 过滤与精简输出 |
 | `guster score` | 计算指标和 CHI，追加 `metrics.jsonl`；`--fail-under N` 变成门禁（低于则退出码 2）。`--trend` 展示最近 10 条快照——带 `--json` 时作为指标对象的 `trend` 字段输出 |
-| `guster check` | `scan` + `doctor` + `score --trend` 一条命令跑完；退出码承接 doctor 语义 |
+| `guster check` | `scan` + `doctor` + `score --trend` 一条命令跑完；支持 `--severity`、`--rule`、`--limit`、`--compact`；退出码承接过滤后的 finding 语义 |
+| `guster state prune` | 清理陈旧的 `scoped/<hash>/` 目录、超期 `plans/*.json` 与 `backups/*`，并压缩 `metrics.jsonl`（支持 `--dry-run`、`--keep-days`、`--keep-plans`、`--max-metrics-lines`） |
 | `guster zones list/add/remove` | 管理 `config.json` 里的机器 zone |
 | `guster plan findings` | 把发现转成审阅清单 |
 | `guster plan move` | 计划一次带备份的移动（不再自动写指针） |
@@ -83,7 +84,11 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
   "version": 1,
   "roots": ["/home/me/Projects"],
   "zones": [{ "path": "/home/me/tools" }],
-  "scan_max_depth": 5
+  "scan_max_depth": 5,
+  "doctor": {
+    "resident_byte_budget": 20000,
+    "extra_agents_slots": []
+  }
 }
 ```
 
@@ -101,6 +106,7 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
   `example`/`sample`/`template`/`dist` 占位文件除外）进密钥扫描，`.agents/`
   六槽合规永不适用。条目只认
   `{path}`；旧配置可能残留的多余键（如已退役的 `profile`）容忍并忽略。
+- **`doctor`** —— 可选的本地策略配置：`resident_byte_budget`（正整数，默认 `20000`）用于按行数红线 + 自定义字节上限治理常驻 `AGENTS.md` 的团队调整常驻字节预算；`extra_agents_slots`（顶层条目名列表）可在六标准槽与内置识别项（`todos.yaml`、`todos.md`、`spec.md`、`mabb/`、`openspec/`、`plugins/`）之外声明额外的 `.agents/` 顶层槽位。槽位内部的 `openspec/` 子目录会跳过扫描，避免机器生成的 OpenSpec 变更包造成孤儿知识误报。
 
 zone 用 `zones` 子命令管理（`list`、`add <dir>`、`remove <dir>`），
 直接写 `config.json`，校验同上。
@@ -266,20 +272,34 @@ Guster 读取 `~/.agents/credentials/registry.md`，并对照它检查发现的�
 
 | 宿主 | Manifest |
 |---|---|
-| Codex | `.codex-plugin/plugin.json` |
-| ZCode | `.zcode-plugin/plugin.json` |
+| Codex | `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` |
+| ZCode | `.zcode-plugin/plugin.json` + `marketplace.json` |
 | DSH | `package.json` + `cordis.patch.yml` |
 
-三端都指向 `skills/`（`guster` 与 `guster-hub` 两个 Skill），版本必须同步。全机 doctor 会比对三份清单：清单缺失、读不出来或没有版本号，都是一条 `high` 级 `host-manifest-drift`。
+三端都指向 `skills/`（`guster` 与 `guster-hub` 两个 Skill），`bin/guster` 以 `PYTHONDONTWRITEBYTECODE=1 exec python3 -B` 启动解释器，在只读或逐字节校验的插件缓存目录内运行绝不产生 `__pycache__/*.pyc` 污染。三端版本必须同步：清单缺失、读不出来或没有版本号，都会报 `high` 级 `host-manifest-drift`。
 
 ```bash
-# DSH bundle
+# ZCode（从本地检出或市场清单安装）
+zcode plugins marketplace add /path/to/guster/marketplace.json
+zcode plugins install guster@guster
+# 升级 / 卸载：
+zcode plugins update guster@guster
+zcode plugins uninstall guster@guster
+
+# Codex
+# 在 Codex 中添加仓库内的 .agents/plugins/marketplace.json 或通过插件目录安装，
+# 并在 ~/.codex/config.toml 中开启 [plugins."guster@guster"] enabled = true。
+
+# DSH
 dsh plugin add /path/to/guster
+# 升级 / 卸载：
+dsh plugin add /path/to/guster
+dsh plugin remove guster
 ```
 
-### 额外 Skill 根
+### Skill 发现范围与额外 Skill 根
 
-默认扫描 `~/.agents/skills`、`~/.codex/skills`、`~/.dsh/skills` 和 `~/.claude/skills`（仅用户级根——项目内 `.agents/skills/` 目录不在 skill 扫描面内）。其他宿主保持在本机，通过环境变量注入，不改发布源：
+默认扫描用户级宿主 Skill 根（`~/.agents/skills`、`~/.codex/skills`、`~/.dsh/skills`、`~/.claude/skills`，以及存在时的 `~/.config/<tool>/assets/skills`）和 ZCode（`~/.zcode/cli/plugins/installed_plugins.json`）、Codex（`~/.codex/config.toml` + `~/.codex/plugins/cache/`）中已启用插件自带的 Skill。当宿主散装 Skill 目录与已启用插件提供的 Skill 同名冲突时，`doctor` 会报 `high` 级 `skill-plugin-shadow`，提醒清理散装副本以保持单一事实源。项目内 `.agents/skills/` 不在全机 Skill 预算扫描面内。其他本地宿主可通过环境变量注入：
 
 ```bash
 export GUSTER_EXTRA_SKILL_ROOTS="name=/path/to/skills:other=/another/path"

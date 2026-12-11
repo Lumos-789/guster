@@ -11,13 +11,42 @@ function parseFrontmatter(source, skillPath) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source);
   if (!match) throw new Error(`guster: missing YAML frontmatter in ${skillPath}`);
   const header = {};
-  for (const rawLine of match[1].split(/\r?\n/)) {
-    const line = rawLine.trimEnd();
-    if (!line || line.startsWith("#") || /^\s/.test(line)) continue;
+  const lines = match[1].split(/\r?\n/);
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index].trimEnd();
+    if (!line || line.startsWith("#") || /^\s/.test(line)) {
+      index += 1;
+      continue;
+    }
     const colon = line.indexOf(":");
-    if (colon < 1) continue;
+    if (colon < 1) {
+      index += 1;
+      continue;
+    }
     const key = line.slice(0, colon).trim();
     let value = line.slice(colon + 1).trim();
+    if (/^[|>][+-]?$/.test(value)) {
+      const style = value[0];
+      const block = [];
+      index += 1;
+      let indent = 0;
+      while (index < lines.length) {
+        const raw = lines[index];
+        if (!raw.trim()) {
+          block.push("");
+          index += 1;
+          continue;
+        }
+        const leading = raw.match(/^[ \t]*/)[0].length;
+        if (leading === 0) break;
+        if (!indent) indent = leading;
+        block.push(raw.slice(Math.min(leading, indent)).trimEnd());
+        index += 1;
+      }
+      header[key] = (style === "|" ? block.join("\n") : block.join(" ").replace(/\s+/g, " ")).trim();
+      continue;
+    }
     if (
       (value.startsWith('"') && value.endsWith('"')) ||
       (value.startsWith("'") && value.endsWith("'"))
@@ -25,9 +54,12 @@ function parseFrontmatter(source, skillPath) {
       value = value.slice(1, -1);
     }
     header[key] = value;
+    index += 1;
   }
   return { header, body: source.slice(match[0].length).trimStart() };
 }
+
+export { parseFrontmatter };
 
 function loadSkill(skillName) {
   const skillRoot = skillRoots[skillName];

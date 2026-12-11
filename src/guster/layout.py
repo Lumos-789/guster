@@ -121,6 +121,91 @@ def load_governance_docs(hub: Optional[Path]) -> Optional[List[str]]:
     return docs or None
 
 
+def _git_ignored_children(hub_root: Path, directory: Path, errors: Optional[List[str]]) -> set:
+    import subprocess
+
+    from .fs_git import has_git_dir
+    from .probe import list_dir, probe_is_dir
+
+    try:
+        if not has_git_dir(hub_root):
+            return set()
+    except OSError:
+        return set()
+    if not probe_is_dir(directory, errors):
+        return set()
+    rels: List[str] = []
+    by_rel: Dict[str, Path] = {}
+    for child in list_dir(directory, errors):
+        if child.name.startswith(".") or not probe_is_dir(child, errors):
+            continue
+        try:
+            rel = child.resolve().relative_to(hub_root).as_posix()
+        except (OSError, ValueError):
+            continue
+        rels.append(rel)
+        by_rel[rel] = child.resolve()
+    if not rels:
+        return set()
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(hub_root), "check-ignore", "--stdin"],
+            input="\n".join(rels),
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if proc.returncode not in (0, 1):
+        return set()
+    return {by_rel[line.strip()] for line in proc.stdout.splitlines() if line.strip() in by_rel}
+
+
+def hub_projects_pruner(
+    hub: Path,
+    projects_root: Path,
+    home: Optional[Path],
+    registered_rows: List[Dict[str, str]],
+    errors: Optional[List[str]] = None,
+):
+    from .probe import probe_exists, probe_is_dir
+
+    hub_root = hub.expanduser().resolve()
+    registered_dirs = set()
+    for row in registered_rows:
+        raw = (row.get("path") or "").strip().rstrip("/")
+        if not raw or ":" in raw.split("/", 1)[0]:
+            continue
+        if raw.startswith("~"):
+            if home is None:
+                continue
+            candidate = home / raw[2:]
+        else:
+            path_obj = Path(raw)
+            candidate = path_obj if path_obj.is_absolute() else (hub_root / path_obj)
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved != hub_root and probe_is_dir(resolved, errors):
+            registered_dirs.add(resolved)
+
+    ignored_containers = _git_ignored_children(hub_root, projects_root, errors)
+
+    def prune(candidate: Path) -> bool:
+        if probe_exists(candidate / ".git", errors):
+            return True
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            return False
+        return resolved in registered_dirs or resolved in ignored_containers
+
+    return prune
+
+
 def load_waivers(hub: Optional[Path]) -> List[Dict[str, str]]:
     """Read `doctor.waivers` from `<hub>/hub.yaml`.
 

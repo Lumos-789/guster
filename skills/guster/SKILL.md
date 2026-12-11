@@ -45,11 +45,16 @@ Four levels. `--scope` is inferred from `--root` when omitted.
   project shows only that repo plus how many machine findings were hidden.
 - Scoped runs write to `~/.agents/guster/scoped/<hash>/`, never the
 machine-wide registry or trend. Pointer checks skip template-shaped paths
-  (`draft-NNN.md`, `report-YYYY-MM-DD.md`, `0X-xxx.md`) and `~/` on `ssh`/`scp`/
-  `rsync` command lines.
-- A repository checked out inside a hub section or under another project is
-  not part of it: the scan stops at its git root. Audit it as a project by
-  adding its parent directory as a root (`guster init --root <dir>`).
+  (`draft-NNN.md`, `report-YYYY-MM-DD.md`, `0X-xxx.md`), retired directory prose
+  (`原 <dir>/ ... 已删` / `formerly <dir>/ ... removed`), generic `.agents/<slot>`
+  conventions inside a Hub root `AGENTS.md`, and `~/` on `ssh`/`scp`/`rsync`
+  command lines.
+- When a Hub itself is a git repository under the configured roots, the machine
+  scan descends into its project/tool containers to discover nested git
+  repositories while skipping the Hub's non-project sections (`knowledge/`,
+  `register/`, `reports/`, `handoff/`, `output/`, `archive/`, `tmp/`). Inside
+  `.agents/` slots, `openspec/` subtrees are intentionally skipped so generated
+  OpenSpec change bundles are not flagged as orphan knowledge.
 
 ## Workflow
 
@@ -71,9 +76,10 @@ and `check`. `guster check` runs the patrol in one pass.
 ```bash
 guster status
 guster scan --root <project> --json
-guster doctor
+guster doctor [--severity high] [--rule broken-pointer,skill-budget] [--limit 20] [--compact]
 guster score --trend | --fail-under 80   # --fail-under: exit 2 below target
-guster check                              # scan + doctor + score --trend
+guster check [--severity high] [--compact] # scan + doctor + score --trend
+guster state prune [--dry-run] [--keep-days 14] [--keep-plans 20] [--max-metrics-lines 500]
 guster zones list|add <dir>|remove <dir>
 guster plan findings
 guster plan move --from <src> --to <dst>
@@ -85,6 +91,13 @@ guster hub attach|status|validate
 guster export --format md
 guster credentials
 ```
+
+`--severity <level>` on `doctor` and `check` filters findings at or above
+`<level>` (`critical|high|medium|low|info`), or matches exact comma-separated
+levels (`--severity high,medium`); `--rule <r1[,r2]>` filters by rule name;
+`--limit N` caps returned findings; `--compact` prints one line per finding (or
+minified JSON with `--json`). When `--severity`, `--rule` or `--limit` is
+passed, the exit code reflects the filtered findings view.
 
 ## Gates
 

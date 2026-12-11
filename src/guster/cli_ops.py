@@ -14,7 +14,9 @@ from .cli_state import (
     ensure_state,
     evaluate,
     print_counts,
+    prune_state_dir,
     result_mode,
+    scan_and_evaluate,
     state_dir_from,
 )
 from .config import ConfigError, cli_roots, load_config, parse_hub, parse_zones
@@ -24,17 +26,13 @@ from .hub import attach_hub, default_hub_path, init_hub, validate_hub
 from .planner import load_plan, plan_from_findings, plan_init_project, plan_move, save_plan
 from .probe import declared_entry
 from .report import redacted_registry, render_report
-from .util import json_dumps, save_json, write_text
+from .util import human_bytes, json_dumps, save_json, write_text
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
     if args.plan_action == "findings":
-        config = build_config(args)
+        config, _, result = scan_and_evaluate(args, write_registry=True)
         ensure_state(config)
-        registry, previous, baseline_error = do_scan(config, write=True)
-        result = evaluate(
-            registry, config, previous_registry=previous, previous_error=baseline_error
-        )
         plan = plan_from_findings(result["policy"]["findings"])
         state_dir = config.state_dir
     elif args.plan_action == "move":
@@ -328,9 +326,7 @@ def cmd_zones(args: argparse.Namespace) -> int:
 
 
 def cmd_export(args: argparse.Namespace) -> int:
-    config = build_config(args)
-    registry, previous, baseline_error = do_scan(config, write=True)
-    result = evaluate(registry, config, previous_registry=previous, previous_error=baseline_error)
+    config, registry, result = scan_and_evaluate(args, write_registry=True)
     fmt = "json" if getattr(args, "json", False) else args.format
     out = Path(args.out).expanduser() if args.out else config.state_dir / "context-health.md"
     if fmt == "json":
@@ -353,6 +349,34 @@ def cmd_export(args: argparse.Namespace) -> int:
         write_text(out, render_report(registry, result["policy"], result["metrics"]))
     if not args.quiet:
         print(f"report: {out}")
+    return 0
+
+
+def cmd_state(args: argparse.Namespace) -> int:
+    if args.state_action != "prune":
+        raise SystemExit(f"unknown state action: {args.state_action}")
+    state_dir = state_dir_from(args)
+    result = prune_state_dir(
+        state_dir,
+        dry_run=args.dry_run,
+        keep_days=args.keep_days,
+        keep_plans=args.keep_plans,
+        max_metrics_lines=args.max_metrics_lines,
+    )
+    if args.json:
+        print(json_dumps(result))
+    elif not args.quiet:
+        label = "DRY RUN: state prune" if args.dry_run else "PRUNED: state"
+        verb = "would free" if args.dry_run else "freed"
+        print(f"{label} ({state_dir})")
+        print(f"  scoped dirs:   {result['scoped_pruned']}")
+        print(f"  plans:         {result['plans_pruned']}")
+        print(f"  backups:       {result['backups_pruned']}")
+        print(
+            f"  metrics lines: {result['metrics_lines_before']} -> "
+            f"{result['metrics_lines_after']} (pruned {result['metrics_lines_pruned']})"
+        )
+        print(f"  {verb}: {human_bytes(result['bytes_freed'])} ({result['bytes_freed']} B)")
     return 0
 
 

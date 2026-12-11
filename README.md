@@ -66,9 +66,10 @@ your Hub automatically).
 |---|---|
 | `guster status` | Show plugin version, registry and health summary |
 | `guster scan` | Discover context assets and write `registry.json` |
-| `guster doctor` | Run policy checks and write `findings.json` |
+| `guster doctor` | Run policy checks and write `findings.json`; supports `--severity`, `--rule`, `--limit` and `--compact` |
 | `guster score` | Compute metrics and CHI; append `metrics.jsonl`. `--fail-under N` turns it into a gate (exit 2). `--trend` shows the last 10 snapshots — as a `trend` field of the metrics object under `--json` |
-| `guster check` | `scan` + `doctor` + `score --trend` in one pass; exit code carries the doctor semantics |
+| `guster check` | `scan` + `doctor` + `score --trend` in one pass; supports `--severity`, `--rule`, `--limit` and `--compact`; exit code reflects the (filtered) findings |
+| `guster state prune` | Prune stale `scoped/<hash>/` dirs, old `plans/*.json` and `backups/*`, and compact `metrics.jsonl` (`--dry-run`, `--keep-days`, `--keep-plans`, `--max-metrics-lines`) |
 | `guster zones list/add/remove` | Manage the machine zones in `config.json` |
 | `guster plan findings` | Turn findings into a review checklist |
 | `guster plan move` | Plan a move with backup (no pointer is written) |
@@ -90,7 +91,11 @@ your Hub automatically).
   "version": 1,
   "roots": ["/home/me/Projects"],
   "zones": [{ "path": "/home/me/tools" }],
-  "scan_max_depth": 5
+  "scan_max_depth": 5,
+  "doctor": {
+    "resident_byte_budget": 20000,
+    "extra_agents_slots": []
+  }
 }
 ```
 
@@ -121,6 +126,14 @@ your Hub automatically).
   applies. An entry is `{path}` only; extra keys a
   legacy config may still carry (e.g. a retired `profile`) are tolerated
   and ignored.
+- **`doctor`** — optional local policy settings: `resident_byte_budget`
+  (positive integer, default `20000`) overrides the 20 KB resident instruction
+  ceiling when entry `AGENTS.md` files are governed by line caps plus a custom
+  byte ceiling, and `extra_agents_slots` (list of top-level names) declares
+  additional recognized `.agents/` entries alongside the standard slots and
+  built-in tool entries (`todos.yaml`, `todos.md`, `spec.md`, `mabb/`,
+  `openspec/`, `plugins/`). Inside `.agents/` slots, `openspec/` subtrees are
+  skipped so generated OpenSpec change files are not counted as orphan knowledge.
 
 Manage zones with the `zones` subcommand (`list`, `add <dir>`,
 `remove <dir>`); it writes `config.json` and applies the same validation.
@@ -354,23 +367,34 @@ contract. Treat the exit code as the gate and CHI as the trend.
 
 | Host | Manifest |
 |---|---|
-| Codex | `.codex-plugin/plugin.json` |
-| ZCode | `.zcode-plugin/plugin.json` |
+| Codex | `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` |
+| ZCode | `.zcode-plugin/plugin.json` + `marketplace.json` |
 | DSH | `package.json` + `cordis.patch.yml` |
 
-All three point at `skills/` (the `guster` and `guster-hub` skills). Keep their versions synchronized. The machine-wide doctor compares them: a manifest that is missing, unreadable or without a version is a `high` `host-manifest-drift` finding.
+All three point at `skills/` (the `guster` and `guster-hub` skills). `bin/guster` runs Python with `-B` (`PYTHONDONTWRITEBYTECODE=1`) so executing inside a read-only or byte-verified plugin cache never writes `__pycache__/*.pyc` files. Keep manifest versions synchronized: a manifest that is missing, unreadable or without a version is a `high` `host-manifest-drift` finding.
 
 ```bash
-# DSH bundle
+# ZCode (from a local checkout or marketplace)
+zcode plugins marketplace add /path/to/guster/marketplace.json
+zcode plugins install guster@guster
+# Upgrade / uninstall:
+zcode plugins update guster@guster
+zcode plugins uninstall guster@guster
+
+# Codex
+# Point Codex at the repository's .agents/plugins/marketplace.json or install via the Codex plugin directory;
+# enable [plugins."guster@guster"] enabled = true in ~/.codex/config.toml.
+
+# DSH
 dsh plugin add /path/to/guster
+# Upgrade / uninstall:
+dsh plugin add /path/to/guster
+dsh plugin remove guster
 ```
 
-### Extra skill roots
+### Skill discovery and extra skill roots
 
-By default guster scans `~/.agents/skills`, `~/.codex/skills`, `~/.dsh/skills` and
-`~/.claude/skills` (user-level roots only — project-local `.agents/skills/`
-directories are not part of the skill scan). Additional hosts stay local and are
-injected without changing the published source:
+By default guster scans user-level host skill roots (`~/.agents/skills`, `~/.codex/skills`, `~/.dsh/skills`, `~/.claude/skills`, and `~/.config/<tool>/assets/skills` when present) plus enabled plugin-provided skills installed in ZCode (`~/.zcode/cli/plugins/installed_plugins.json`) and Codex (`~/.codex/config.toml` + `~/.codex/plugins/cache/`). When a loose host skill directory has the same name as an enabled plugin skill, `doctor` reports a `high` `skill-plugin-shadow` finding so one source of truth remains. Project-local `.agents/skills/` directories are not part of the user-level skill budget scan. Additional hosts can be injected via environment variable:
 
 ```bash
 export GUSTER_EXTRA_SKILL_ROOTS="name=/path/to/skills:other=/another/path"

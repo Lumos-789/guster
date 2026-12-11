@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import __version__
 from .config import default_roots
@@ -70,6 +70,8 @@ class ScanConfig:
     zones: List[Dict[str, str]] = field(default_factory=list)
     unconfigured: bool = False
     auto_roots: bool = False
+    resident_byte_budget: int = 20_000
+    extra_agents_slots: List[str] = field(default_factory=list)
 
 
 def hub_scope_roots(hub: Optional[Path]) -> List[Path]:
@@ -102,13 +104,62 @@ def in_scope_path(value: str, roots: Sequence[Path]) -> bool:
     return any(candidate == root or root in candidate.parents for root in roots)
 
 
+def _container_git_roots(
+    roots: Sequence[Path], hub: Optional[Path], zones: Sequence[Dict[str, str]]
+) -> Tuple[List[Path], Set[Path]]:
+    scan_roots: List[Path] = list(roots)
+    seen = {str(root.resolve()) for root in roots}
+    descend: Set[Path] = set()
+    if hub is not None:
+        hub_resolved = hub.expanduser().resolve()
+        descend.add(hub_resolved)
+    for root in roots:
+        resolved = root.resolve()
+        if hub is not None and resolved == hub.expanduser().resolve():
+            descend.add(resolved)
+    for item in zones:
+        raw = item.get("path", "")
+        if not raw:
+            continue
+        zone_path = Path(raw).expanduser()
+        try:
+            resolved_zone = str(zone_path.resolve())
+        except OSError:
+            continue
+        if resolved_zone not in seen and any(
+            zone_path.resolve() == r.resolve() or r.resolve() in zone_path.resolve().parents
+            for r in roots
+        ):
+            continue
+        if resolved_zone not in seen and roots:
+            scan_roots.append(zone_path)
+            seen.add(resolved_zone)
+    return scan_roots, descend
+
+
 def scan(config: ScanConfig) -> Dict[str, Any]:
     home = config.home
     hub = config.hub
     scope = config.scope
     walk_errors: List[str] = []
     roots = [root for root in config.roots if probe_exists(root, walk_errors)]
-    git_roots = find_git_roots(roots, max_depth=config.max_depth, errors=walk_errors)
+    zones = [
+        item
+        for item in config.zones
+        if probe_is_dir(Path(item["path"]).expanduser(), walk_errors)
+    ]
+    git_scan_roots, descend_roots = _container_git_roots(
+        roots,
+        hub if scope == "machine" else None,
+        zones if scope == "machine" else (),
+    )
+    git_roots = find_git_roots(
+        git_scan_roots,
+        max_depth=config.max_depth,
+        errors=walk_errors,
+        descend_roots=descend_roots,
+        allow_nested_under_descend=bool(descend_roots),
+    )
     project_roots: List[Path] = list(git_roots)
     known = {item.resolve() for item in project_roots}
     for root in roots:
@@ -143,15 +194,10 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
     index_texts = load_index_texts(home, hub, projects)
 
     artifacts: List[Dict[str, Any]] = []
-    zones = [
-        item
-        for item in config.zones
-        if probe_is_dir(Path(item["path"]).expanduser(), walk_errors)
-    ]
     if scope != "hub":
         artifacts.extend(scan_project_agents(projects, index_texts, project_tracked, walk_errors))
         artifacts.extend(scan_zones(zones, walk_errors))
-    artifacts.extend(scan_hub_knowledge(hub, index_texts, walk_errors))
+    artifacts.extend(scan_hub_knowledge(hub, index_texts, walk_errors, home=home))
     if scope != "hub":
         artifacts.extend(scan_local_wiki(home, index_texts, walk_errors))
     artifacts = dedupe_artifacts(artifacts)

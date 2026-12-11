@@ -62,8 +62,9 @@ def compute_metrics(registry: Dict[str, Any], policy_result: Dict[str, Any]) -> 
     ssr = safe_ratio(topic_total - topic_multi, topic_total)
 
     resident_bytes = max(0, int(stats.get("resident_bytes", 0)))
+    resident_budget = max(1, int(stats.get("resident_byte_budget", RBR_BUDGET_BYTES)))
     skill_chars = max(0, int(stats.get("skill_chars", 0)))
-    resident_ratio = resident_bytes / RBR_BUDGET_BYTES if resident_bytes > 0 else None
+    resident_ratio = resident_bytes / resident_budget if resident_bytes > 0 else None
     skill_ratio = skill_chars / RBR_BUDGET_SKILL_CHARS if skill_chars > 0 else None
     resident_score = None if resident_ratio is None else min(1.0, 1.0 / resident_ratio)
     skill_score = None if skill_ratio is None else min(1.0, 1.0 / skill_ratio)

@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from .layout import resolve_hub_layout
+from .layout import hub_projects_pruner, resolve_hub_layout
 from .probe import list_dir, probe_exists, probe_is_dir, probe_is_file, record_walk_error
 from .util import (
     EXCLUDE_DIRS,
@@ -26,6 +26,17 @@ from .util import (
 )
 
 STANDARD_AGENTS_SLOTS = ["plans", "wiki", "evidence", "skills", "tmp", "archive"]
+RECOGNIZED_AGENTS_ENTRIES = {
+    "README.md",
+    "AGENTS.md",
+    "todos.yaml",
+    "todos.yml",
+    "todos.md",
+    "spec.md",
+    "mabb",
+    "openspec",
+    "plugins",
+}
 ARTIFACT_KIND_PRIORITY = {
     "instruction": 0,
     "knowledge": 1,
@@ -62,15 +73,19 @@ def dedupe_artifacts(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     best: Dict[str, Tuple[int, Dict[str, Any]]] = {}
     order: List[str] = []
     for item in items:
-        path = item["path"]
+        raw_path = item["path"]
+        try:
+            key = str(Path(raw_path).resolve())
+        except OSError:
+            key = raw_path
         rank = ARTIFACT_KIND_PRIORITY.get(str(item.get("kind")), 9)
-        current = best.get(path)
+        current = best.get(key)
         if current is None:
-            order.append(path)
-            best[path] = (rank, item)
+            order.append(key)
+            best[key] = (rank, item)
         elif rank < current[0]:
-            best[path] = (rank, item)
-    return [best[path][1] for path in order]
+            best[key] = (rank, item)
+    return [best[key][1] for key in order]
 
 
 def topic_key(path: Path) -> str:
@@ -130,8 +145,14 @@ def derive_topics(
         )
 
     for skill in skills:
-        copies = skill.get("copies") or []
-        hashes = {copy.get("hash", "") for copy in copies} or {skill.get("hash", "")}
+        copies = [
+            copy
+            for copy in (skill.get("copies") or [])
+            if copy.get("source", "host") == "host"
+        ]
+        hashes = {copy.get("hash", "") for copy in copies if copy.get("hash")}
+        if not hashes:
+            hashes = {skill.get("hash", "")}
         topics.append(
             {
                 "key": f"skill:{skill['name']}",
@@ -411,7 +432,14 @@ def scan_project_agents(
                 if "openspec" in path.parts[:-1] or os.path.islink(path):
                     continue
                 rel_in_agents = relative(path, agents_path)
-                indexed = is_indexed(path.name, index_text, rel_in_agents) if kind == "knowledge" else None
+                if kind == "knowledge":
+                    indexed = (
+                        None
+                        if path.name.lower() in {"readme.md", "agents.md", "index.md", "skill.md"}
+                        else is_indexed(path.name, index_text, rel_in_agents)
+                    )
+                else:
+                    indexed = None
                 records.append(
                     artifact_record(path, kind, plane, "project", project["id"], indexed, tracked, root)
                 )
@@ -422,6 +450,7 @@ def scan_hub_knowledge(
     hub: Optional[Path],
     index_texts: Dict[str, str],
     errors: Optional[List[str]] = None,
+    home: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
     if not hub:
         return []
@@ -450,8 +479,17 @@ def scan_hub_knowledge(
             if child.name.startswith(".") or child.name in EXCLUDE_DIRS or not probe_is_dir(child, errors):
                 continue
             groups.append((child, "knowledge", "knowledge", child.name, True, default_suffixes))
+    projects_root = layout["projects"]
+    register_file = hub / "register" / "projects.yaml"
+    reg_rows = (
+        parse_register_rows(read_text(register_file, limit=1_000_000))
+        if probe_is_file(register_file, errors)
+        else []
+    )
+    projects_prune = hub_projects_pruner(hub, projects_root, home, reg_rows, errors=errors)
+    nested_git_prune = lambda candidate: probe_exists(candidate / ".git", errors)
     groups.extend([
-        (layout["projects"], "state", "state", "project", False, default_suffixes),
+        (projects_root, "state", "state", "project", False, default_suffixes),
         (hub / "register", "state", "state", "project", False, default_suffixes),
         (hub / "handoff", "state", "state", "project", False, default_suffixes),
         (hub / "reports", "evidence", "evidence", "project", False, default_suffixes),
@@ -461,10 +499,14 @@ def scan_hub_knowledge(
     for root, kind, plane, scope, check_index, suffixes in groups:
         if not probe_is_dir(root, errors):
             continue
-        for path in iter_files(root, suffixes=suffixes, errors=errors, prune=is_git_root):
+        pruner = projects_prune if root == projects_root else nested_git_prune
+        for path in iter_files(root, suffixes=suffixes, errors=errors, prune=pruner):
             indexed = None
             if check_index and kind == "knowledge":
-                indexed = is_indexed(path.name, knowledge_index, relative(path, knowledge_root))
+                if path.name.lower() in {"readme.md", "agents.md", "index.md", "skill.md"}:
+                    indexed = None
+                else:
+                    indexed = is_indexed(path.name, knowledge_index, relative(path, knowledge_root))
             records.append(
                 artifact_record(path, kind, plane, scope, None, indexed, tracked, hub)
             )
@@ -495,6 +537,11 @@ def scan_local_wiki(
     for path in iter_files(root, suffixes={".md"}, skip_dirs=EXCLUDE_DIRS | {"assets"}, errors=errors):
         if os.path.islink(path):
             continue
+        indexed = (
+            None
+            if path.name.lower() in {"readme.md", "agents.md", "index.md", "skill.md"}
+            else is_indexed(path.name, index_text, relative(path, root))
+        )
         records.append(
             artifact_record(
                 path,
@@ -502,7 +549,7 @@ def scan_local_wiki(
                 "knowledge",
                 "local",
                 None,
-                is_indexed(path.name, index_text, relative(path, root)),
+                indexed,
             )
         )
     return records

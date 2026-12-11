@@ -74,10 +74,43 @@ def strip_frontmatter(text: str) -> str:
     return "\n".join(lines[end + 1 :])
 
 
+_BLOCK_SCALAR_RE = re.compile(r"^([|>])([+-])?$")
+
+
+def _consume_block_scalar(
+    lines: List[str], start: int, stop: int, indicator: str, min_indent: int = 1
+) -> Tuple[str, int]:
+    style = indicator[0]
+    block: List[str] = []
+    index = start
+    block_indent = 0
+    while index < stop:
+        candidate = lines[index]
+        if not candidate.strip():
+            block.append("")
+            index += 1
+            continue
+        leading = len(candidate) - len(candidate.lstrip(" \t"))
+        if leading < min_indent:
+            break
+        if not block_indent:
+            block_indent = leading
+        elif leading < block_indent:
+            break
+        block.append(candidate[min(leading, block_indent) :].rstrip())
+        index += 1
+    if style == "|":
+        rendered = "\n".join(block).strip()
+    else:
+        rendered = re.sub(r"\s+", " ", " ".join(block)).strip()
+    return rendered, index
+
+
 def parse_frontmatter(text: str) -> Tuple[Dict[str, str], str]:
     """Parse the small YAML frontmatter subset used by agent files.
 
-    Supports scalar keys, quoted values and literal/folded blocks.
+    Supports scalar keys, quoted values and literal/folded blocks (`|`, `|-`,
+    `|+`, `>`, `>-`, `>+`).
     """
     if not text.startswith("---"):
         return {}, text
@@ -98,20 +131,9 @@ def parse_frontmatter(text: str) -> Tuple[Dict[str, str], str]:
             continue
         key, raw = line.split(":", 1)
         key = key.strip()
-        value = raw.strip()
-        if value in ("|", ">"):
-            block: List[str] = []
-            index += 1
-            while index < end:
-                candidate = lines[index]
-                if candidate.startswith("  "):
-                    block.append(candidate[2:])
-                elif not candidate.strip():
-                    block.append("")
-                else:
-                    break
-                index += 1
-            data[key] = ("\n" if value == "|" else " ").join(block).strip()
+        value = strip_inline_comment(raw)
+        if _BLOCK_SCALAR_RE.match(value):
+            data[key], index = _consume_block_scalar(lines, index + 1, end, value, min_indent=1)
             continue
         data[key] = unquote(value)
         index += 1
@@ -152,19 +174,8 @@ def parse_note_header(text: str) -> Optional[Dict[str, Any]]:
             continue
         key = match.group(1)
         cleaned = strip_inline_comment(match.group(2))
-        if cleaned in ("|", ">"):
-            block: List[str] = []
-            index += 1
-            while index < limit:
-                candidate = lines[index]
-                if candidate.startswith("  "):
-                    block.append(candidate[2:])
-                elif not candidate.strip():
-                    block.append("")
-                else:
-                    break
-                index += 1
-            keys[key] = ("\n" if cleaned == "|" else " ").join(block).strip()
+        if _BLOCK_SCALAR_RE.match(cleaned):
+            keys[key], index = _consume_block_scalar(lines, index + 1, limit, cleaned, min_indent=1)
             list_key = None
             continue
         value = unquote(cleaned)
@@ -217,7 +228,7 @@ def parse_yaml_head(text: str) -> Dict[str, Any]:
         if inline:
             items = [unquote(item) for item in inline.group(1).split(",") if item.strip()]
             data[key] = items
-        elif raw in ("", "|", ">"):
+        elif raw == "" or _BLOCK_SCALAR_RE.match(raw):
             data[key] = None
             if key in ("body", "history"):
                 break
@@ -226,22 +237,27 @@ def parse_yaml_head(text: str) -> Dict[str, Any]:
     return data
 
 
-def parse_register_rows(text: str) -> List[Dict[str, str]]:
-    """Parse the project rows of a register/v1 table (register/projects.yaml)."""
+def parse_register_rows(text: str, *, include_spec: bool = False) -> List[Dict[str, str]]:
+    """Parse the rows of a register/v1 table (`register/*.yaml`)."""
     rows: List[Dict[str, str]] = []
     current: Optional[Dict[str, str]] = None
     row_indent = 0
     key_indent = 0
     spec_indent = 0
     in_spec = False
-    for line in text.lstrip("\ufeff").splitlines():
+    lines = text.lstrip("\ufeff").splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
+            index += 1
             continue
         indent = len(line) - len(line.lstrip(" "))
         item = _ROW_ITEM.match(stripped)
         if item is not None:
             if current is not None and indent > row_indent:
+                index += 1
                 continue
             current = None
             payload = item.group(1)
@@ -250,18 +266,23 @@ def parse_register_rows(text: str) -> List[Dict[str, str]]:
                 current = {"id": scalar(match.group(2) or "")}
                 rows.append(current)
                 row_indent, key_indent, spec_indent, in_spec = indent, 0, 0, False
+            index += 1
             continue
         if current is None:
+            index += 1
             continue
         if indent <= row_indent:
             current = None
+            index += 1
             continue
         if not key_indent:
             key_indent = indent
         if indent > key_indent and not in_spec:
+            index += 1
             continue
         match = _ROW_KEY.match(stripped)
         if match is None:
+            index += 1
             continue
         key = match.group(1)
         raw = strip_inline_comment(match.group(2) or "")
@@ -270,16 +291,52 @@ def parse_register_rows(text: str) -> List[Dict[str, str]]:
         if in_spec:
             if not spec_indent:
                 spec_indent = indent
-            if key == "path" and raw and indent == spec_indent:
-                current["path"] = unquote(raw)
+            if indent == spec_indent:
+                if _BLOCK_SCALAR_RE.match(raw):
+                    val, index = _consume_block_scalar(
+                        lines, index + 1, len(lines), raw, min_indent=spec_indent + 1
+                    )
+                    if key == "path":
+                        current["path"] = val
+                    if include_spec:
+                        current[f"spec.{key}"] = val
+                        if key == "repo_status":
+                            current["repo_status"] = val
+                    continue
+                if raw and key == "path":
+                    current["path"] = unquote(raw)
+                if include_spec:
+                    if raw:
+                        current[f"spec.{key}"] = unquote(raw)
+                        if key == "repo_status":
+                            current["repo_status"] = unquote(raw)
+                    else:
+                        current[f"spec.{key}"] = "<block>"
         elif key == "spec" and raw == "":
             in_spec = True
         elif key == "spec" and raw.startswith("{"):
             inline = re.search(r"[{,]\s*path\s*:\s*([^,}]+)", raw)
             if inline:
                 current["path"] = scalar(inline.group(1))
+            if include_spec:
+                for sub_match in re.finditer(r"[{,]\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*([^,}]+)", raw):
+                    sub_key = sub_match.group(1)
+                    sub_val = scalar(sub_match.group(2))
+                    current[f"spec.{sub_key}"] = sub_val
+                    if sub_key == "repo_status":
+                        current["repo_status"] = sub_val
+        elif key in ("status", "as_of", "name", "notes") and _BLOCK_SCALAR_RE.match(raw):
+            val, index = _consume_block_scalar(
+                lines, index + 1, len(lines), raw, min_indent=key_indent + 1
+            )
+            if key != "notes" or include_spec:
+                current[key] = val
+            continue
         elif raw and key in ("status", "as_of", "name"):
             current[key] = unquote(raw)
+        elif include_spec and raw and key == "notes":
+            current["notes"] = unquote(raw)
+        index += 1
     return rows
 
 

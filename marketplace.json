@@ -1,0 +1,31 @@
+{
+  "name": "guster",
+  "plugins": [
+    {
+      "name": "guster",
+      "source": "./",
+      "version": "0.11.0",
+      "description": "Discover, audit, plan and evolve agent context across projects, skills, tools, knowledge and credentials; optionally scaffold a lightweight Guster Hub for durable knowledge and project state.",
+      "displayName": "Guster",
+      "displayName_i18n": {
+        "zh-CN": "Guster 上下文管家"
+      },
+      "icon": "./assets/guster/icon.png",
+      "description_i18n": {
+        "en": "Discover, audit, plan and evolve agent context across projects, skills, tools, knowledge and credentials; optionally scaffold a lightweight Guster Hub for durable knowledge and project state.",
+        "zh-CN": "发现、诊断、规划和演进全机 agent 上下文：项目、指令、Skill、工具、知识、状态与凭据引用；可初始化一个轻量 Guster Hub，承载长期知识与项目状态。"
+      },
+      "category": "developer-tools",
+      "examplePrompts": [
+        "Run guster check to audit our agent context health and drift findings",
+        "跑一下上下文治理，看看项目上下文、断链和健康评分"
+      ],
+      "examplePrompts_i18n": {
+        "zh-CN": [
+          "跑一下上下文治理，看看项目上下文、断链和健康评分",
+          "帮我建一个轻量的 Guster Hub 承载知识库和项目台账"
+        ]
+      }
+    }
+  ]
+}

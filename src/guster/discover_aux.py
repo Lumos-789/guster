@@ -25,6 +25,7 @@ from .util import (
     parse_frontmatter,
     read_text,
     sha256_file,
+    strip_inline_comment,
 )
 
 SECRET_SUFFIX_NAMES = {".env", "config.json", "credentials.json", "credentials.local.json"}
@@ -66,28 +67,158 @@ def extra_skill_roots() -> List[Tuple[str, Path]]:
     return roots
 
 
+def _config_asset_skill_roots(home: Path, errors: Optional[List[str]]) -> List[Tuple[str, Path]]:
+    cfg = home / ".config"
+    if not probe_is_dir(cfg, errors):
+        return []
+    roots: List[Tuple[str, Path]] = []
+    for child in list_dir(cfg, errors):
+        if child.name.startswith(".") or not probe_is_dir(child, errors):
+            continue
+        assets_skills = child / "assets" / "skills"
+        if probe_is_dir(assets_skills, errors):
+            roots.append((f"config:{child.name}", assets_skills))
+    return roots
+
+
+def _zcode_plugin_skill_roots(home: Path, errors: Optional[List[str]]) -> List[Tuple[str, Path]]:
+    installed_path = home / ".zcode" / "cli" / "plugins" / "installed_plugins.json"
+    if not probe_is_file(installed_path, errors):
+        return []
+    installed, err = load_json_strict(installed_path)
+    if err is not None or not isinstance(installed, dict):
+        return []
+    enabled_map: Dict[str, Any] = {}
+    config_path = home / ".zcode" / "cli" / "config.json"
+    if probe_is_file(config_path, errors):
+        cfg_data, cfg_err = load_json_strict(config_path)
+        if cfg_err is None and isinstance(cfg_data, dict):
+            plugins_cfg = cfg_data.get("plugins")
+            if isinstance(plugins_cfg, dict) and isinstance(plugins_cfg.get("enabledPlugins"), dict):
+                enabled_map = plugins_cfg["enabledPlugins"]
+    roots: List[Tuple[str, Path]] = []
+    entries = installed.get("plugins")
+    if not isinstance(entries, list):
+        return []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        plugin_id = str(entry.get("id") or "").strip()
+        plugin_name = str(entry.get("name") or plugin_id.split("@", 1)[0]).strip()
+        if not plugin_name:
+            continue
+        if entry.get("enabled") is False:
+            continue
+        if plugin_id and enabled_map.get(plugin_id) is False:
+            continue
+        install_raw = str(entry.get("installPath") or "").strip()
+        if not install_raw:
+            continue
+        skills_dir = Path(install_raw).expanduser() / "skills"
+        if probe_is_dir(skills_dir, errors):
+            roots.append((f"zcode-plugin:{plugin_name}", skills_dir))
+    return roots
+
+
+_SEMVER_RE = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+def _version_sort_key(name: str) -> Tuple[int, Tuple[int, ...], int, Tuple[Tuple[int, Any], ...], str]:
+    match = _SEMVER_RE.match(name.strip())
+    if not match or ("." not in name and "-" not in name and len(name) >= 7):
+        return (0, (), 0, (), name)
+    major = int(match.group(1) or 0)
+    minor = int(match.group(2) or 0)
+    patch = int(match.group(3) or 0)
+    prerelease = match.group(4)
+    if not prerelease:
+        return (1, (major, minor, patch), 1, (), name)
+    pre_parts: List[Tuple[int, Any]] = []
+    for token in prerelease.split("."):
+        if token.isdigit():
+            pre_parts.append((0, int(token)))
+        else:
+            pre_parts.append((1, token))
+    return (1, (major, minor, patch), 0, tuple(pre_parts), name)
+
+
+def _codex_plugin_skill_roots(home: Path, errors: Optional[List[str]]) -> List[Tuple[str, Path]]:
+    config_toml = home / ".codex" / "config.toml"
+    cache_root = home / ".codex" / "plugins" / "cache"
+    if not probe_is_file(config_toml, errors) or not probe_is_dir(cache_root, errors):
+        return []
+    section: Optional[str] = None
+    enabled_ids: List[str] = []
+    for raw_line in read_text(config_toml, limit=1_000_000).splitlines():
+        cleaned = strip_inline_comment(raw_line)
+        if not cleaned or cleaned.startswith("#"):
+            continue
+        match = re.match(r"""^\[plugins\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.@-]+))\]$""", cleaned)
+        if match:
+            section = match.group(1) or match.group(2) or match.group(3)
+            continue
+        if cleaned.startswith("["):
+            section = None
+            continue
+        if section and re.match(r"^enabled\s*=\s*true$", cleaned):
+            if section not in enabled_ids:
+                enabled_ids.append(section)
+    roots: List[Tuple[str, Path]] = []
+    for plugin_id in enabled_ids:
+        plugin_name, sep, marketplace = plugin_id.partition("@")
+        if not sep or not plugin_name or not marketplace:
+            continue
+        if marketplace.startswith("openai-"):
+            continue
+        plugin_cache = cache_root / marketplace / plugin_name
+        if not probe_is_dir(plugin_cache, errors):
+            continue
+        versions = [
+            child
+            for child in list_dir(plugin_cache, errors)
+            if not child.name.startswith(".") and probe_is_dir(child, errors)
+        ]
+        if not versions:
+            continue
+        latest = sorted(versions, key=lambda p: _version_sort_key(p.name))[-1]
+        skills_dir = latest / "skills"
+        if probe_is_dir(skills_dir, errors):
+            roots.append((f"codex-plugin:{plugin_name}", skills_dir))
+    return roots
+
+
 def scan_skills(home: Path, errors: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-    roots = [
-        ("agents", home / ".agents" / "skills"),
-        ("codex", home / ".codex" / "skills"),
-        ("dsh", home / ".dsh" / "skills"),
-        ("claude", home / ".claude" / "skills"),
-    ] + extra_skill_roots()
+    roots = (
+        [
+            ("agents", home / ".agents" / "skills"),
+            ("codex", home / ".codex" / "skills"),
+            ("dsh", home / ".dsh" / "skills"),
+            ("claude", home / ".claude" / "skills"),
+        ]
+        + _config_asset_skill_roots(home, errors)
+        + extra_skill_roots()
+        + _zcode_plugin_skill_roots(home, errors)
+        + _codex_plugin_skill_roots(home, errors)
+    )
     raw: List[Dict[str, Any]] = []
     for host, root in roots:
         if not probe_is_dir(root, errors):
             continue
+        is_plugin = host.startswith(("zcode-plugin:", "codex-plugin:"))
+        plugin_name = host.split(":", 1)[1] if is_plugin else ""
         for child in list_dir(root, errors):
             skill_md = child / "SKILL.md"
             if not probe_is_file(skill_md, errors):
                 continue
             text = read_text(skill_md, limit=500_000)
             frontmatter, _ = parse_frontmatter(text)
-            name = frontmatter.get("name") or skill_md.parent.name
+            base_name = frontmatter.get("name") or skill_md.parent.name
             description = frontmatter.get("description", "")
             raw.append(
                 {
-                    "name": name,
+                    "name": base_name,
+                    "plugin": plugin_name or None,
+                    "source": "plugin" if is_plugin else "host",
                     "root": str(skill_md.parent),
                     "host": host,
                     "description": description,
@@ -96,24 +227,50 @@ def scan_skills(home: Path, errors: Optional[List[str]] = None) -> List[Dict[str
                 }
             )
 
+    plugin_names_by_skill: Dict[str, Set[str]] = {}
+    for item in raw:
+        if item["source"] == "plugin" and item["plugin"]:
+            plugin_names_by_skill.setdefault(item["name"], set()).add(str(item["plugin"]))
+
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     for item in raw:
-        grouped.setdefault(item["name"], []).append(item)
+        base = item["name"]
+        if (
+            item["source"] == "plugin"
+            and item["plugin"]
+            and len(plugin_names_by_skill.get(base, set())) > 1
+        ):
+            group_key = f"{item['plugin']}:{base}"
+        else:
+            group_key = base
+        grouped.setdefault(group_key, []).append(item)
 
     skills: List[Dict[str, Any]] = []
-    for name in sorted(grouped):
-        copies = sorted(grouped[name], key=lambda item: item["root"])
+    for key in sorted(grouped):
+        copies = sorted(
+            grouped[key],
+            key=lambda item: (0 if item["source"] == "host" else 1, item["root"]),
+        )
         primary = copies[0]
+        sources = sorted({item["source"] for item in copies})
         skills.append(
             {
-                "name": name,
+                "name": key,
+                "skill_name": primary["name"],
+                "source": "mixed" if len(sources) > 1 else primary["source"],
                 "root": primary["root"],
                 "host": primary["host"],
                 "description": primary["description"],
                 "description_chars": len(primary["description"]),
                 "hash": primary["hash"],
                 "copies": [
-                    {"host": item["host"], "root": item["root"], "hash": item["hash"]}
+                    {
+                        "host": item["host"],
+                        "source": item["source"],
+                        "plugin": item["plugin"],
+                        "root": item["root"],
+                        "hash": item["hash"],
+                    }
                     for item in copies
                 ],
             }

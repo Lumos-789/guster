@@ -98,6 +98,12 @@ RULE_SPECS: Tuple[RuleSpec, ...] = (
         "make drifted skill copies byte-identical",
     ),
     RuleSpec(
+        "skill-plugin-shadow",
+        "CTX-06",
+        "high",
+        "remove the loose host skill directory that shadows an enabled plugin skill",
+    ),
+    RuleSpec(
         "resident-budget",
         "CTX-01",
         "medium",

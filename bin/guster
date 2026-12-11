@@ -10,4 +10,4 @@ while [ -L "$SOURCE" ]; do
   esac
 done
 HERE="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
-PYTHONPATH="$HERE/src${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m guster "$@"
+PYTHONPATH="$HERE/src${PYTHONPATH:+:$PYTHONPATH}" PYTHONDONTWRITEBYTECODE=1 exec python3 -B -m guster "$@"

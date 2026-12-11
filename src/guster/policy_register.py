@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set
 
@@ -10,6 +11,7 @@ from .discover import ScanConfig
 from .policy_common import (
     REGISTER_KIND,
     REGISTER_SCHEMA,
+    REGISTER_SIBLING_SPEC_REQUIRED,
     REGISTER_STATUSES,
     REGISTRY_REMOTE_FORM,
     finding,
@@ -21,11 +23,155 @@ from .util import (
     count_unread_row_items,
     has_flow_style_rows,
     has_top_level_row_keys,
+    is_git_root,
+    is_under,
     load_json_strict,
     parse_register_rows,
     parse_yaml_head,
     read_text,
 )
+
+_PRE_REPO_NOTE_RE = re.compile(
+    r"(?<![从原旧曾])(?:仓未建|未建仓|尚未建仓|pre-repo|repo not yet created|planned repo)",
+    re.IGNORECASE,
+)
+_PRE_REPO_TRANSITION_RE = re.compile(
+    r"(?:已建仓|转入正式|现已上线|已上线|repo created|formerly pre-repo|was pre-repo)",
+    re.IGNORECASE,
+)
+_REGISTER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+
+
+def _is_planned_row(row: Dict[str, str]) -> bool:
+    if row.get("status") in {"planned", "pending"}:
+        return True
+    if row.get("repo_status") in {"planned", "pending"}:
+        return True
+    notes = row.get("notes") or ""
+    if not notes:
+        return False
+    for match in _PRE_REPO_NOTE_RE.finditer(notes):
+        window = notes[max(0, match.start() - 16) : min(len(notes), match.end() + 28)]
+        if not _PRE_REPO_TRANSITION_RE.search(window):
+            return True
+    return False
+
+
+def _is_covered_non_git_workspace(
+    resolved: Path,
+    hub_root: Path,
+    roots: Sequence[Path],
+    zones: Sequence[Dict[str, str]],
+) -> bool:
+    if not os.path.isdir(resolved) or is_git_root(resolved):
+        return False
+    covered_bases: List[Path] = [hub_root] + list(roots)
+    for item in zones:
+        raw = item.get("path", "")
+        if raw:
+            covered_bases.append(Path(raw).expanduser())
+    return any(is_under(resolved, base) for base in covered_bases)
+
+
+def _known_register_hosts(register_dir: Path) -> Set[str]:
+    hosts: Set[str] = {"local"}
+    for fname in ("mini-pc.yaml", "servers.yaml"):
+        candidate = register_dir / fname
+        if not os.path.isfile(candidate):
+            continue
+        for row in parse_register_rows(read_text(candidate, limit=500_000)):
+            rid = (row.get("id") or "").strip()
+            if rid:
+                hosts.add(rid)
+    return hosts
+
+
+def _validate_sibling_register(path: Path, known_hosts: Set[str]) -> Optional[Dict[str, Any]]:
+    text = read_text(path, limit=1_000_000)
+    head = parse_yaml_head(text)
+    schema = head.get("schema")
+    if schema != REGISTER_SCHEMA:
+        return None
+    kind = head.get("kind")
+    stem = path.stem
+    if stem not in REGISTER_SIBLING_SPEC_REQUIRED:
+        return finding(
+            "registry-format",
+            "info",
+            "Register table declares a kind v1 does not validate",
+            resolved_str(str(path)),
+            f"declares register/v1 kind={kind!r} — v1 validates projects, ports, launchd, mini-pc and servers only.",
+            "Keep known register/v1 tables in register/<kind>.yaml.",
+            {"kind": kind},
+        )
+    issues: List[str] = []
+    if kind != stem:
+        issues.append(f"kind is {kind!r}, expected {stem!r}")
+    updated = head.get("updated")
+    if not isinstance(updated, str) or not DATE_ONLY_RE.match(updated):
+        issues.append(f"updated is missing or not YYYY-MM-DD: {updated!r}")
+    rows = parse_register_rows(text, include_spec=True)
+    if not rows:
+        issues.append("entries must contain at least one `- id:` row")
+    seen_ids: Dict[str, int] = {}
+    max_as_of = ""
+    allowed_statuses = {"active", "pending", "stale"} | ({"retired"} if stem == "ports" else set())
+    for row in rows:
+        rid = row.get("id") or ""
+        if not rid or not _REGISTER_ID_RE.match(rid):
+            issues.append(f"invalid id {rid!r}")
+        else:
+            seen_ids[rid] = seen_ids.get(rid, 0) + 1
+        status = row.get("status") or ""
+        if status not in allowed_statuses:
+            issues.append(f"row {rid or '?'} status {status!r} not in {sorted(allowed_statuses)}")
+        as_of = row.get("as_of") or ""
+        if not DATE_ONLY_RE.match(as_of):
+            issues.append(f"row {rid or '?'} as_of is not YYYY-MM-DD: {as_of!r}")
+        elif as_of > max_as_of:
+            max_as_of = as_of
+        if not (row.get("name") or "").strip():
+            issues.append(f"row {rid or '?'} name is missing")
+        for req in REGISTER_SIBLING_SPEC_REQUIRED[stem]:
+            key = f"spec.{req}"
+            if key not in row:
+                issues.append(f"row {rid or '?'} missing spec.{req}")
+            elif stem != "ports" and not (row.get(key) or "").strip():
+                issues.append(f"row {rid or '?'} empty spec.{req}")
+        if stem == "launchd":
+            label = row.get("spec.label") or ""
+            if rid and label != rid:
+                issues.append(f"row {rid} spec.label {label!r} must equal id")
+            host = row.get("spec.host") or ""
+            if host not in known_hosts:
+                issues.append(f"row {rid or '?'} spec.host {host!r} not in {sorted(known_hosts)}")
+        elif stem == "ports":
+            port_val = (row.get("spec.port") or "").strip()
+            if not port_val or not re.match(r"^\d+(-\d+)?$", port_val):
+                issues.append(f"row {rid or '?'} spec.port {port_val!r} is not a port or range")
+            for req in ("type", "project"):
+                if f"spec.{req}" in row and not (row.get(f"spec.{req}") or "").strip():
+                    issues.append(f"row {rid or '?'} empty spec.{req}")
+            if status != "retired":
+                for req in ("host", "url"):
+                    if req == "host" and f"spec.{req}" in row and not (row.get(f"spec.{req}") or "").strip():
+                        issues.append(f"row {rid or '?'} empty spec.host")
+    for rid, count in seen_ids.items():
+        if count > 1:
+            issues.append(f"id {rid!r} appears {count} times")
+    if isinstance(updated, str) and DATE_ONLY_RE.match(updated) and max_as_of and updated < max_as_of:
+        issues.append(f"updated ({updated}) predates max as_of ({max_as_of})")
+    if not issues:
+        return None
+    return finding(
+        "registry-format",
+        "medium",
+        "Register table violates the register/v1 contract",
+        resolved_str(str(path)),
+        "; ".join(issues[:10]),
+        f"Fix the register/v1 envelope and rows in {path.name}.",
+        {"kind": stem, "count": len(issues), "issues": issues[:20]},
+    )
 
 
 def resolve_registry_row_path(raw: str, hub_root: Path, home: Path) -> Optional[Path]:
@@ -102,7 +248,7 @@ def check_registry_drift(
             )
         if os.path.isfile(register_path):
             register_text = read_text(register_path, limit=1_000_000)
-            register_rows = parse_register_rows(register_text)
+            register_rows = parse_register_rows(register_text, include_spec=True)
             hub_root = hub.expanduser().resolve()
             for row in register_rows:
                 raw = row.get("path") or ""
@@ -120,9 +266,15 @@ def check_registry_drift(
                     continue
                 human_paths.add(key)
                 if not os.path.exists(resolved):
-                    dead_rows.append(raw)
+                    if _is_planned_row(row):
+                        stats["registry_rows_planned"] = stats.get("registry_rows_planned", 0) + 1
+                    else:
+                        dead_rows.append(raw)
                 elif getattr(config, "scope", "machine") == "machine" and key not in machine_paths:
-                    unscanned_rows.append(raw)
+                    if not _is_covered_non_git_workspace(
+                        resolved, hub_root, config.roots, getattr(config, "zones", ())
+                    ):
+                        unscanned_rows.append(raw)
     stats["registry_rows"] = len(register_rows)
     stats["registry_drift_dead_rows"] = len(dead_rows)
     stats["registry_drift_unscanned_rows"] = len(unscanned_rows)
@@ -238,8 +390,10 @@ def check_registry_drift(
                     )
                 )
     if hub is not None and os.path.isdir(hub / "register"):
+        register_dir = hub / "register"
+        known_hosts = _known_register_hosts(register_dir)
         try:
-            register_siblings = sorted((hub / "register").iterdir())
+            register_siblings = sorted(register_dir.iterdir())
         except OSError:
             register_siblings = []
         for extra in register_siblings:
@@ -247,21 +401,13 @@ def check_registry_drift(
                 continue
             if register_path is not None and extra == register_path:
                 continue
-            head = parse_yaml_head(read_text(extra, limit=10_000))
-            if head.get("schema") == REGISTER_SCHEMA and head.get("kind") != REGISTER_KIND:
-                findings.append(
-                    finding(
-                        "registry-format",
-                        "info",
-                        "Register table declares a kind v1 does not validate",
-                        resolved_str(str(extra)),
-                        f"declares register/v1 kind={head.get('kind')!r} — "
-                        "v1 validates kind: projects only.",
-                        "This table is accepted as register data but never validated; keep the "
-                        "projects table in register/projects.yaml.",
-                        {"kind": head.get("kind")},
+            sibling_finding = _validate_sibling_register(extra, known_hosts)
+            if sibling_finding is not None:
+                if sibling_finding["severity"] != "info":
+                    stats["registry_format_bad"] = stats.get("registry_format_bad", 0) + int(
+                        sibling_finding["evidence"].get("count", 1)
                     )
-                )
+                findings.append(sibling_finding)
     if previous_error is not None:
         persisted_registry, baseline_error = None, previous_error
     elif previous_registry is None:

@@ -1,6 +1,6 @@
 {
   "name": "guster",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Discover, audit, plan and evolve agent context across projects, skills, tools, knowledge and credentials; optionally scaffold a lightweight Guster Hub for durable knowledge and project state.",
   "author": {
     "name": "Lumos-789",
@@ -27,8 +27,18 @@
     "developerName": "Lumos-789",
     "category": "Developer Tools",
     "capabilities": [
+      "Interactive",
       "Read",
-      "Write with confirmation"
-    ]
+      "Write"
+    ],
+    "websiteURL": "https://github.com/Lumos-789/guster",
+    "defaultPrompt": [
+      "Run guster check to audit our agent context health and drift findings",
+      "Initialize a lightweight Guster Hub for durable knowledge and project state"
+    ],
+    "brandColor": "#0F172A",
+    "composerIcon": "./assets/guster/icon.png",
+    "logo": "./assets/guster/icon.png",
+    "screenshots": []
   }
 }

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set
 
 from .discover import ScanConfig, STANDARD_AGENTS_SLOTS, in_scope_path
+from .discover_artifacts import RECOGNIZED_AGENTS_ENTRIES
 from .policy_common import (
     FRESH_SOURCE_STATS,
     RESIDENT_ENTRIES,
@@ -16,13 +17,13 @@ from .policy_common import (
     extract_verified_date,
     file_size,
     finding,
+    git_unavailable_finding,
     partition_targets_by_waiver,
     resolved_str,
     suggest_slot,
 )
 from .probe import walk_error_path
 from .util import (
-    GIT_NOT_FOUND,
     age_days,
     extract_naked_pointers,
     extract_pointers,
@@ -79,7 +80,11 @@ def check_scan_completeness(
 
 
 def check_resident_budget(
-    home: Path, hub: Optional[Path], scope: str, stats: Dict[str, Any]
+    home: Path,
+    hub: Optional[Path],
+    scope: str,
+    stats: Dict[str, Any],
+    resident_byte_budget: int = 20_000,
 ) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     user_agents = resident_entries(home) if scope != "hub" else []
@@ -91,18 +96,28 @@ def check_resident_budget(
         count_lines(hub_agents) if hub_agents else 0
     )
     stats["resident_bytes"] = resident_bytes
+    stats["resident_byte_budget"] = resident_byte_budget
     stats["resident_lines"] = resident_lines
     stats["resident_entries"] = len(user_agents)
-    if resident_bytes > 20_000:
+    if resident_bytes > resident_byte_budget:
+        label_kb = (
+            f"{resident_byte_budget // 1000} KB"
+            if resident_byte_budget % 1000 == 0
+            else f"{resident_byte_budget} bytes"
+        )
         findings.append(
             finding(
                 "resident-budget",
                 "medium",
-                "Resident context exceeds 20 KB",
+                f"Resident context exceeds {label_kb}",
                 str(user_agents[0] if user_agents else (hub_agents or "")),
                 f"User + hub resident instruction is {resident_bytes} bytes / {resident_lines} lines.",
                 "Move procedures, examples and state tables into knowledge or skills; keep only rules and pointers.",
-                {"bytes": resident_bytes, "lines": resident_lines, "target_bytes": 20_000},
+                {
+                    "bytes": resident_bytes,
+                    "lines": resident_lines,
+                    "target_bytes": resident_byte_budget,
+                },
             )
         )
     for path in user_agents:
@@ -137,7 +152,15 @@ def check_skill_metadata(
 ) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     total_skill_chars = sum(int(skill.get("description_chars", 0)) for skill in skills)
+    host_skill_chars = sum(
+        int(skill.get("description_chars", 0))
+        for skill in skills
+        if skill.get("source") in (None, "host", "mixed")
+    )
+    plugin_skill_chars = total_skill_chars - host_skill_chars
     stats["skill_chars"] = total_skill_chars
+    stats["skill_chars_host"] = host_skill_chars
+    stats["skill_chars_plugin"] = plugin_skill_chars
     for skill in skills:
         chars = int(skill.get("description_chars", 0))
         if chars <= 500:
@@ -160,9 +183,15 @@ def check_skill_metadata(
                 "high",
                 "Skill metadata exceeds total budget",
                 str(home / ".agents" / "skills"),
-                f"Unique skill descriptions total {total_skill_chars} chars; budget is 6,000.",
+                f"Unique skill descriptions total {total_skill_chars} chars "
+                f"(host: {host_skill_chars}, plugin: {plugin_skill_chars}); budget is 6,000.",
                 "Trim the longest descriptions first; keep each description to one clear trigger sentence.",
-                {"chars": total_skill_chars, "target": 6_000},
+                {
+                    "chars": total_skill_chars,
+                    "host_chars": host_skill_chars,
+                    "plugin_chars": plugin_skill_chars,
+                    "target": 6_000,
+                },
             )
         )
     return findings
@@ -170,39 +199,67 @@ def check_skill_metadata(
 
 def check_skill_copy_drift(skills: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
+    host_by_base: Dict[str, List[Dict[str, Any]]] = {}
+    plugin_by_base: Dict[str, List[Dict[str, Any]]] = {}
     for skill in skills:
+        base = str(skill.get("skill_name") or skill.get("name") or "")
         copies = skill.get("copies", [])
-        hashes = {copy.get("hash") for copy in copies if copy.get("hash")}
-        if len(copies) > 1 and len(hashes) > 1:
+        host_copies = [c for c in copies if c.get("source", "host") == "host"]
+        plugin_copies = [c for c in copies if c.get("source") == "plugin"]
+        if host_copies:
+            host_by_base.setdefault(base, []).extend(host_copies)
+        if plugin_copies:
+            plugin_by_base.setdefault(base, []).extend(plugin_copies)
+        host_hashes = {copy.get("hash") for copy in host_copies if copy.get("hash")}
+        if len(host_copies) > 1 and len(host_hashes) > 1:
             findings.append(
                 finding(
                     "skill-copy-drift",
                     "high",
                     "Skill copies drifted",
-                    skill.get("root", ""),
-                    f"{skill.get('name')} has {len(hashes)} different copies.",
+                    host_copies[0].get("root", skill.get("root", "")),
+                    f"{skill.get('name')} has {len(host_hashes)} different copies.",
                     "Make copies byte-identical or replace the copy strategy with symlinks where the host supports it.",
-                    {"copies": copies},
+                    {"copies": host_copies},
                 )
             )
+    for base in sorted(set(host_by_base) & set(plugin_by_base)):
+        host_copies = sorted(host_by_base[base], key=lambda c: str(c.get("root") or ""))
+        plugin_copies = sorted(plugin_by_base[base], key=lambda c: str(c.get("root") or ""))
+        hosts = sorted({str(c.get("host") or "") for c in host_copies})
+        plugins = sorted({str(c.get("host") or "") for c in plugin_copies})
+        findings.append(
+            finding(
+                "skill-plugin-shadow",
+                "high",
+                "Host skill shadows an enabled plugin skill",
+                host_copies[0].get("root", ""),
+                f"{base} exists in loose host skill root(s) ({', '.join(hosts)}) "
+                f"and in enabled plugin(s) ({', '.join(plugins)}).",
+                "Delete the loose host skill directory after verifying plugin parity so one source of truth remains.",
+                {"skill": base, "host_copies": host_copies, "plugin_copies": plugin_copies},
+            )
+        )
     return findings
 
 
 def check_project_layout(
-    projects: List[Dict[str, Any]], stats: Dict[str, Any]
+    projects: List[Dict[str, Any]],
+    stats: Dict[str, Any],
+    extra_slots: Sequence[str] = (),
 ) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
+    allowed_top = set(STANDARD_AGENTS_SLOTS) | RECOGNIZED_AGENTS_ENTRIES | set(extra_slots)
     for project in projects:
         if not project.get("agents_dir") or project.get("container"):
+            continue
+        entries = project.get("agents_entries", [])
+        if entries and set(entries).issubset({"plugins", "mabb", "openspec", "todos.yaml", "todos.yml", "todos.md", "spec.md"}):
             continue
         stats["agents_dirs_total"] += 1
         if project.get("has_index"):
             stats["agents_indexed"] += 1
-        unknown = [
-            entry
-            for entry in project.get("agents_entries", [])
-            if entry not in STANDARD_AGENTS_SLOTS and entry not in {"README.md", "AGENTS.md"}
-        ]
+        unknown = [entry for entry in entries if entry not in allowed_top]
         slots_ok = set(STANDARD_AGENTS_SLOTS).issubset(set(project.get("standard_slots", [])))
         if project.get("has_index") and slots_ok and not unknown:
             stats["agents_dirs_compliant"] += 1
@@ -231,62 +288,6 @@ def check_project_layout(
                 )
             )
     return findings
-
-
-def _git_unavailable_finding(git_failures: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
-    repos = list(git_failures)
-    total = len(repos)
-    queries_by_reason: Dict[str, List[str]] = {}
-    for failures in git_failures.values():
-        for query, reason in failures.items():
-            queries = queries_by_reason.setdefault(reason, [])
-            if query not in queries:
-                queries.append(query)
-    causes = [
-        f"{reason} ({', '.join(f'git {query}' for query in queries)})"
-        for reason, queries in queries_by_reason.items()
-    ]
-    untracked = sum(1 for failures in git_failures.values() if "ls-files" in failures)
-    undated = sum(1 for failures in git_failures.values() if "log" in failures)
-    it = "it" if total == 1 else "them"
-    if untracked == total and undated == total:
-        unknown = f"Tracked state and commit dates are unknown for {it}."
-    elif untracked == total:
-        unknown = f"Tracked state is unknown for {it}."
-    elif untracked == 0 and undated == total:
-        unknown = (
-            "Its tracked files were read; only the commit dates are unknown."
-            if total == 1
-            else "Their tracked files were read; only the commit dates are unknown."
-        )
-    else:
-        unknown = f"Tracked state is unknown for {untracked} of them and commit dates for {undated}."
-    action = (
-        "Install git or put it on PATH, then re-run"
-        if GIT_NOT_FOUND in queries_by_reason
-        else "Fix git access for these repositories and re-run"
-    )
-    note = (
-        f"SIR and FRS do not count {it} as clean."
-        if untracked
-        else f"SIR is unaffected; FRS falls back to file dates for {it}."
-    )
-    return finding(
-        "git-unavailable",
-        "high",
-        "Repository state could not be read",
-        repos[0],
-        f"{total} repositor{'y' if total == 1 else 'ies'} could not be queried: "
-        + "; ".join(causes)
-        + f". {unknown}",
-        f"{action}; {note}",
-        {
-            "count": total,
-            "repos": repos[:10],
-            "causes": causes,
-            "errors": {repo: dict(git_failures[repo]) for repo in repos[:10]},
-        },
-    )
 
 
 def check_state_freshness(
@@ -408,7 +409,7 @@ def check_state_freshness(
             )
     stats["git_probe_failures"] = len(git_failures)
     if git_failures:
-        findings.append(_git_unavailable_finding(git_failures))
+        findings.append(git_unavailable_finding(git_failures))
     return findings
 
 
@@ -521,18 +522,13 @@ def check_governance_overlap(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def check_tmp_hygiene(projects: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    tmp_old: List[str] = []
-    for project in projects:
-        agents_dir = project.get("agents_dir")
-        if not agents_dir:
-            continue
-        tmp_root = Path(agents_dir) / "tmp"
-        if not os.path.isdir(tmp_root):
-            continue
-        for path in tmp_root.rglob("*"):
-            age = age_days(path)
-            if age is not None and age > 14 and os.path.isfile(path):
-                tmp_old.append(str(path))
+    tmp_old = [
+        str(path)
+        for project in projects
+        if project.get("agents_dir") and os.path.isdir(Path(project["agents_dir"]) / "tmp")
+        for path in (Path(project["agents_dir"]) / "tmp").rglob("*")
+        if os.path.isfile(path) and (age_days(path) or 0.0) > 14
+    ]
     if not tmp_old:
         return []
     return [

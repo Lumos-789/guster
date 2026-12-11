@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .discover import in_scope_path
-from .util import read_text
+from .util import GIT_NOT_FOUND, read_text
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 COMMON_KNOWLEDGE_NAMES = {"readme.md", "agents.md", "index.md", "skill.md"}
@@ -36,7 +36,13 @@ KNOWLEDGE_STALE_TYPES = {"state", "index"}
 KNOWLEDGE_STALE_DAYS = 90
 REGISTER_SCHEMA = "register/v1"
 REGISTER_KIND = "projects"
-REGISTER_STATUSES = {"active", "pending", "on-hold", "stale", "retired"}
+REGISTER_STATUSES = {"active", "pending", "planned", "on-hold", "stale", "retired"}
+REGISTER_SIBLING_SPEC_REQUIRED = {
+    "ports": ("port", "host", "type", "url", "project"),
+    "launchd": ("label", "host", "schedule", "command", "log"),
+    "mini-pc": ("ssh", "ip", "account", "role", "hardware"),
+    "servers": ("ssh", "ip", "account", "role", "hardware"),
+}
 
 
 def finding(
@@ -226,3 +232,59 @@ def cap_rule(findings: List[Dict[str, Any]], rule: str, limit: int) -> List[Dict
         {"rule": rule, "total": len(mine), "listed": limit},
     )
     return [item for item in findings if item["rule"] != rule] + mine[:limit] + [notice]
+
+
+def git_unavailable_finding(git_failures: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
+    repos = list(git_failures)
+    total = len(repos)
+    queries_by_reason: Dict[str, List[str]] = {}
+    for failures in git_failures.values():
+        for query, reason in failures.items():
+            queries = queries_by_reason.setdefault(reason, [])
+            if query not in queries:
+                queries.append(query)
+    causes = [
+        f"{reason} ({', '.join(f'git {query}' for query in queries)})"
+        for reason, queries in queries_by_reason.items()
+    ]
+    untracked = sum(1 for failures in git_failures.values() if "ls-files" in failures)
+    undated = sum(1 for failures in git_failures.values() if "log" in failures)
+    it = "it" if total == 1 else "them"
+    if untracked == total and undated == total:
+        unknown = f"Tracked state and commit dates are unknown for {it}."
+    elif untracked == total:
+        unknown = f"Tracked state is unknown for {it}."
+    elif untracked == 0 and undated == total:
+        unknown = (
+            "Its tracked files were read; only the commit dates are unknown."
+            if total == 1
+            else "Their tracked files were read; only the commit dates are unknown."
+        )
+    else:
+        unknown = f"Tracked state is unknown for {untracked} of them and commit dates for {undated}."
+    action = (
+        "Install git or put it on PATH, then re-run"
+        if GIT_NOT_FOUND in queries_by_reason
+        else "Fix git access for these repositories and re-run"
+    )
+    note = (
+        f"SIR and FRS do not count {it} as clean."
+        if untracked
+        else f"SIR is unaffected; FRS falls back to file dates for {it}."
+    )
+    return finding(
+        "git-unavailable",
+        "high",
+        "Repository state could not be read",
+        repos[0],
+        f"{total} repositor{'y' if total == 1 else 'ies'} could not be queried: "
+        + "; ".join(causes)
+        + f". {unknown}",
+        f"{action}; {note}",
+        {
+            "count": total,
+            "repos": repos[:10],
+            "causes": causes,
+            "errors": {repo: dict(git_failures[repo]) for repo in repos[:10]},
+        },
+    )

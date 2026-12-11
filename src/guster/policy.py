@@ -122,7 +122,15 @@ def run_policy(
     waivers = load_waivers(hub)
 
     findings.extend(check_scan_completeness(registry, scoped))
-    findings.extend(check_resident_budget(home, hub, scope, stats))
+    findings.extend(
+        check_resident_budget(
+            home,
+            hub,
+            scope,
+            stats,
+            resident_byte_budget=getattr(config, "resident_byte_budget", 20_000),
+        )
+    )
     if scope != "hub":
         findings.extend(check_skill_metadata(skills, home, stats))
         findings.extend(check_skill_copy_drift(skills))
@@ -138,7 +146,13 @@ def run_policy(
     findings.extend(check_duplicate_canonical(registry, stats))
     structured_notes, note_findings = check_structured_notes(knowledge, stats)
     findings.extend(note_findings)
-    findings.extend(check_project_layout(projects, stats))
+    findings.extend(
+        check_project_layout(
+            projects,
+            stats,
+            extra_slots=getattr(config, "extra_agents_slots", ()),
+        )
+    )
     findings.extend(
         check_state_freshness(
             artifacts,

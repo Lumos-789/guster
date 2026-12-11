@@ -264,17 +264,40 @@ def iter_files(
             yield path
 
 
+HUB_NON_PROJECT_DIRS = {
+    "knowledge",
+    "register",
+    "archive",
+    "reports",
+    "output",
+    "handoff",
+    "tmp",
+    "generated-images",
+    "generated-videos",
+}
+
+
 def is_git_root(path: Path) -> bool:
     return os.path.exists(path / ".git")
 
 
 def find_git_roots(
-    roots: Sequence[Path], max_depth: int = 5, errors: Optional[List[str]] = None
+    roots: Sequence[Path],
+    max_depth: int = 5,
+    errors: Optional[List[str]] = None,
+    descend_roots: Optional[Set[Path]] = None,
+    allow_nested_under_descend: bool = False,
 ) -> List[Path]:
     found: List[Path] = []
     seen: Set[str] = set()
+    descend_resolved: Set[str] = set()
+    for item in descend_roots or ():
+        try:
+            descend_resolved.add(str(item.resolve()))
+        except OSError:
+            continue
 
-    def visit(path: Path, depth: int) -> None:
+    def visit(path: Path, depth: int, inside_descend: bool) -> None:
         try:
             resolved = str(path.resolve())
         except OSError:
@@ -284,19 +307,25 @@ def find_git_roots(
         seen.add(resolved)
         if not probe_is_dir(path, errors):
             return
-        if is_git_root(path):
+        is_repo = probe_exists(path / ".git", errors)
+        is_descend_hub = resolved in descend_resolved
+        if is_repo:
             found.append(path)
-            return
+            if not is_descend_hub and not (allow_nested_under_descend and inside_descend):
+                return
         if depth >= max_depth:
             return
+        next_inside = inside_descend or is_descend_hub
         for entry in list_dir(path, errors):
             if entry.name in EXCLUDE_DIRS or entry.name.startswith("."):
                 continue
+            if is_repo and is_descend_hub and entry.name in HUB_NON_PROJECT_DIRS:
+                continue
             if probe_is_dir(entry, errors):
-                visit(entry, depth + 1)
+                visit(entry, depth + 1, next_inside)
 
     for root in roots:
-        visit(root, 0)
+        visit(root, 0, False)
     return sorted(found, key=lambda item: str(item))
 
 
