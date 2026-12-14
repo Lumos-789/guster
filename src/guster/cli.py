@@ -380,8 +380,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Prune stale scoped state directories, plans, backups and compact metrics.jsonl.",
     )
     state_prune.add_argument("--dry-run", action="store_true", help="Report counts and bytes without deleting.")
-    state_prune.add_argument("--keep-days", type=int, default=14, help="Retention age in days (default: 14).")
-    state_prune.add_argument("--keep-plans", type=int, default=20, help="Maximum recent plans to retain (default: 20).")
+    state_prune.add_argument(
+        "--keep-days",
+        type=int,
+        default=14,
+        help="Age in days that scoped state, plans and backups must be younger than to survive (default: 14).",
+    )
+    state_prune.add_argument(
+        "--keep-plans",
+        type=int,
+        default=20,
+        help="Plans kept at most, newest first; a plan must also be younger than --keep-days to survive (default: 20).",
+    )
     state_prune.add_argument(
         "--max-metrics-lines",
         type=int,

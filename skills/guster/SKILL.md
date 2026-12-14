@@ -122,11 +122,14 @@ doctor:
 ```
 
 `path` is optional (relative paths resolve against the hub root); without it
-the whole rule is waived. `rule` must be a doctor rule name (such as
-`broken-pointer`, not a `CTX-XX` spec id) and every waiver needs a `reason` —
-an unknown rule or malformed block fails loud. A waiver greens the gate, not
-the score: waived findings stay visible in `doctor --json` and skip the exit
-code, but CHI is computed before waivers apply — waive only what you cannot fix.
+the whole rule is waived. It matches each target of a rule separately: for a
+rule that reports several files or repositories at once, only the waived
+targets move to `waived` — unwaived siblings stay in `findings`. `rule` must
+be a doctor rule name (such as `broken-pointer`, not a `CTX-XX` spec id) and
+every waiver needs a `reason` — an unknown rule or malformed block fails loud.
+A waiver greens the gate, not the score: waived findings stay visible in
+`doctor --json` and skip the exit code, but CHI is computed before waivers
+apply — waive only what you cannot fix.
 
 ## Format spec
 

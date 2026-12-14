@@ -18,7 +18,9 @@ from .policy_common import (
     file_size,
     finding,
     git_unavailable_finding,
+    partition_items_by_waiver,
     partition_targets_by_waiver,
+    record_waived,
     resolved_str,
     suggest_slot,
 )
@@ -54,29 +56,43 @@ def resident_entries(home: Path) -> List[Path]:
 
 
 def check_scan_completeness(
-    registry: Dict[str, Any], scoped: Optional[List[Path]]
+    registry: Dict[str, Any],
+    scoped: Optional[List[Path]],
+    waivers: Sequence[Dict[str, str]] = (),
+    hub: Optional[Path] = None,
+    waived_out: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     scan_errors = registry.get("scan_errors") or {}
-    examples = [str(item) for item in (scan_errors.get("examples") or [])]
+    recorded = scan_errors.get("errors")
+    if isinstance(recorded, list):
+        messages = [str(item) for item in recorded]
+    else:
+        messages = [str(item) for item in (scan_errors.get("examples") or [])]
     if scoped is not None:
-        examples = [item for item in examples if in_scope_path(walk_error_path(item), scoped)]
-    if not examples:
+        messages = [item for item in messages if in_scope_path(walk_error_path(item), scoped)]
+    if not messages:
         return []
-    count = int(scan_errors.get("count") or 0) if scoped is None else len(examples)
-    listed = "; ".join(examples[:3])
-    more = len(examples) - 3
-    return [
-        finding(
+
+    def build(items: List[str]) -> Dict[str, Any]:
+        listed = "; ".join(items[:3])
+        more = len(items) - 3
+        return finding(
             "scan-incomplete",
             "high",
             "Scan skipped unreadable directories",
-            walk_error_path(examples[0]),
-            f"{count} director{'y is' if count == 1 else 'ies are'} unreadable, so their files "
+            walk_error_path(items[0]),
+            f"{len(items)} director{'y is' if len(items) == 1 else 'ies are'} unreadable, so their files "
             f"are missing from this report: {listed}" + (f" (and {more} more)" if more > 0 else ""),
             "Restore read access to the listed directories (or remove them), then re-run.",
-            {"count": count, "examples": examples},
+            {"count": len(items), "examples": items[:10]},
         )
-    ]
+
+    active, waived_pairs = partition_items_by_waiver(
+        "scan-incomplete", messages, walk_error_path, waivers, hub
+    )
+    for message, reason in waived_pairs:
+        record_waived(waived_out, build([message]), reason)
+    return [build(active)] if active else []
 
 
 def check_resident_budget(
@@ -197,10 +213,30 @@ def check_skill_metadata(
     return findings
 
 
-def check_skill_copy_drift(skills: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def check_skill_copy_drift(
+    skills: List[Dict[str, Any]],
+    waivers: Sequence[Dict[str, str]] = (),
+    hub: Optional[Path] = None,
+    waived_out: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     host_by_base: Dict[str, List[Dict[str, Any]]] = {}
     plugin_by_base: Dict[str, List[Dict[str, Any]]] = {}
+
+    def copy_root(copy: Dict[str, Any]) -> str:
+        return str(copy.get("root") or "")
+
+    def drift(name: Any, copies: List[Dict[str, Any]], fallback: str) -> Dict[str, Any]:
+        return finding(
+            "skill-copy-drift",
+            "high",
+            "Skill copies drifted",
+            copies[0].get("root", fallback),
+            f"{name} has {len({copy.get('hash') for copy in copies if copy.get('hash')})} different copies.",
+            "Make copies byte-identical or replace the copy strategy with symlinks where the host supports it.",
+            {"copies": copies},
+        )
+
     for skill in skills:
         base = str(skill.get("skill_name") or skill.get("name") or "")
         copies = skill.get("copies", [])
@@ -210,36 +246,39 @@ def check_skill_copy_drift(skills: List[Dict[str, Any]]) -> List[Dict[str, Any]]
             host_by_base.setdefault(base, []).extend(host_copies)
         if plugin_copies:
             plugin_by_base.setdefault(base, []).extend(plugin_copies)
-        host_hashes = {copy.get("hash") for copy in host_copies if copy.get("hash")}
-        if len(host_copies) > 1 and len(host_hashes) > 1:
-            findings.append(
-                finding(
-                    "skill-copy-drift",
-                    "high",
-                    "Skill copies drifted",
-                    host_copies[0].get("root", skill.get("root", "")),
-                    f"{skill.get('name')} has {len(host_hashes)} different copies.",
-                    "Make copies byte-identical or replace the copy strategy with symlinks where the host supports it.",
-                    {"copies": host_copies},
-                )
+        if len(host_copies) > 1 and len({copy.get("hash") for copy in host_copies if copy.get("hash")}) > 1:
+            active, waived_pairs = partition_items_by_waiver(
+                "skill-copy-drift", host_copies, copy_root, waivers, hub
             )
+            for copy, reason in waived_pairs:
+                record_waived(waived_out, drift(skill.get("name"), [copy], skill.get("root", "")), reason)
+            if len(active) > 1 and len({copy.get("hash") for copy in active if copy.get("hash")}) > 1:
+                findings.append(drift(skill.get("name"), active, skill.get("root", "")))
     for base in sorted(set(host_by_base) & set(plugin_by_base)):
-        host_copies = sorted(host_by_base[base], key=lambda c: str(c.get("root") or ""))
-        plugin_copies = sorted(plugin_by_base[base], key=lambda c: str(c.get("root") or ""))
-        hosts = sorted({str(c.get("host") or "") for c in host_copies})
-        plugins = sorted({str(c.get("host") or "") for c in plugin_copies})
-        findings.append(
-            finding(
+        host_copies = sorted(host_by_base[base], key=copy_root)
+        plugin_copies = sorted(plugin_by_base[base], key=copy_root)
+
+        def shadow(copies: List[Dict[str, Any]]) -> Dict[str, Any]:
+            hosts = sorted({str(c.get("host") or "") for c in copies})
+            plugins = sorted({str(c.get("host") or "") for c in plugin_copies})
+            return finding(
                 "skill-plugin-shadow",
                 "high",
                 "Host skill shadows an enabled plugin skill",
-                host_copies[0].get("root", ""),
+                copy_root(copies[0]),
                 f"{base} exists in loose host skill root(s) ({', '.join(hosts)}) "
                 f"and in enabled plugin(s) ({', '.join(plugins)}).",
                 "Delete the loose host skill directory after verifying plugin parity so one source of truth remains.",
-                {"skill": base, "host_copies": host_copies, "plugin_copies": plugin_copies},
+                {"skill": base, "host_copies": copies, "plugin_copies": plugin_copies},
             )
+
+        active, waived_pairs = partition_items_by_waiver(
+            "skill-plugin-shadow", host_copies, copy_root, waivers, hub
         )
+        for copy, reason in waived_pairs:
+            record_waived(waived_out, shadow([copy]), reason)
+        if active:
+            findings.append(shadow(active))
     return findings
 
 
@@ -408,8 +447,15 @@ def check_state_freshness(
                 )
             )
     stats["git_probe_failures"] = len(git_failures)
-    if git_failures:
-        findings.append(git_unavailable_finding(git_failures))
+    active_repos, waived_pairs = partition_items_by_waiver(
+        "git-unavailable", list(git_failures), str, waivers, hub
+    )
+    for repo, reason in waived_pairs:
+        record_waived(waived_out, git_unavailable_finding({repo: git_failures[repo]}), reason)
+    if active_repos:
+        findings.append(
+            git_unavailable_finding({repo: git_failures[repo] for repo in active_repos})
+        )
     return findings
 
 
@@ -504,24 +550,39 @@ def check_pointers(
     return findings
 
 
-def check_governance_overlap(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
-    governance_docs = registry.get("governance_docs") or []
-    if len(governance_docs) <= 4:
-        return []
-    return [
-        finding(
+def check_governance_overlap(
+    registry: Dict[str, Any],
+    waivers: Sequence[Dict[str, str]] = (),
+    hub: Optional[Path] = None,
+    waived_out: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    governance_docs = [str(item) for item in registry.get("governance_docs") or []]
+
+    def overlap(docs: List[str]) -> Dict[str, Any]:
+        return finding(
             "governance-overlap",
             "high",
             "Too many documents claim to define context governance",
-            governance_docs[0],
-            f"{len(governance_docs)} primary framework documents are present.",
+            docs[0],
+            f"{len(docs)} primary framework documents are present.",
             "Keep one primary framework and label the rest as facets or history.",
-            {"docs": governance_docs},
+            {"docs": docs},
         )
-    ]
+
+    active, waived_pairs = partition_items_by_waiver(
+        "governance-overlap", governance_docs, str, waivers, hub
+    )
+    for doc, reason in waived_pairs:
+        record_waived(waived_out, overlap([doc]), reason)
+    return [overlap(active)] if len(active) > 4 else []
 
 
-def check_tmp_hygiene(projects: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def check_tmp_hygiene(
+    projects: List[Dict[str, Any]],
+    waivers: Sequence[Dict[str, str]] = (),
+    hub: Optional[Path] = None,
+    waived_out: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
     tmp_old = [
         str(path)
         for project in projects
@@ -531,20 +592,30 @@ def check_tmp_hygiene(projects: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ]
     if not tmp_old:
         return []
-    return [
-        finding(
+
+    def overdue(paths: List[str]) -> Dict[str, Any]:
+        return finding(
             "tmp-overdue",
             "low",
             "Temporary files exceed the 14-day TTL",
-            tmp_old[0],
-            f"{len(tmp_old)} file(s) in .agents/tmp are older than 14 days.",
+            paths[0],
+            f"{len(paths)} file(s) in .agents/tmp are older than 14 days.",
             "Archive what matters and delete the rest; tmp is not a knowledge store.",
-            {"count": len(tmp_old), "examples": tmp_old[:10]},
+            {"count": len(paths), "examples": paths[:10]},
         )
-    ]
+
+    active, waived_pairs = partition_items_by_waiver("tmp-overdue", tmp_old, str, waivers, hub)
+    for path, reason in waived_pairs:
+        record_waived(waived_out, overdue([path]), reason)
+    return [overdue(active)] if active else []
 
 
-def check_plugin_manifests(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
+def check_plugin_manifests(
+    registry: Dict[str, Any],
+    waivers: Sequence[Dict[str, str]] = (),
+    hub: Optional[Path] = None,
+    waived_out: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     manifests = registry.get("plugin_manifests", {})
     usable: Dict[str, Optional[str]] = {}
@@ -584,15 +655,29 @@ def check_plugin_manifests(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
             )
     versions = {key: usable[key] for key in manifests if key in usable}
     if len(set(versions.values())) > 1:
-        findings.append(
-            finding(
+        active, waived_pairs = partition_items_by_waiver(
+            "host-manifest-drift",
+            list(versions),
+            lambda key: str(manifests[key].get("path") or ""),
+            waivers,
+            hub,
+        )
+
+        def disagree(remaining: List[str]) -> Dict[str, Any]:
+            compared = {key: versions[key] for key in remaining}
+            lead = "package" if "package" in compared else remaining[0]
+            return finding(
                 "host-manifest-drift",
                 "high",
                 "Plugin manifests disagree on version",
-                str(manifests.get("package", {}).get("path", "")),
-                f"Manifest versions: {versions}",
+                str(manifests[lead].get("path", "")),
+                f"Manifest versions: {compared}",
                 "Synchronize Codex, ZCode and package versions before release.",
-                {"versions": versions},
+                {"versions": compared},
             )
-        )
+
+        for key, reason in waived_pairs:
+            record_waived(waived_out, disagree([key]), reason)
+        if len({versions[key] for key in active}) > 1:
+            findings.append(disagree(active))
     return findings

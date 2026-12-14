@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -63,14 +64,21 @@ def op_manual(path: str, action: str, reason: str) -> Dict[str, Any]:
     return {"kind": "manual", "path": path, "action": action, "reason": reason}
 
 
+def _absolute_entry(path: Path) -> Path:
+    # Absolute without following a final symlink: apply moves the link itself,
+    # never the file it points at.
+    expanded = path.expanduser()
+    return Path(os.path.normpath(expanded.parent.resolve() / expanded.name))
+
+
 def plan_move(src: Path, dst: Path) -> Dict[str, Any]:
     # Absolute at plan time: the reviewed object must be the applied object,
     # never re-resolved against whatever CWD `apply` later runs from.
-    src = src.expanduser().resolve()
-    dst = dst.expanduser().resolve()
+    src = _absolute_entry(src)
+    dst = _absolute_entry(dst)
     if not src.exists():
         raise FileNotFoundError(f"source does not exist: {src}")
-    if dst.exists():
+    if os.path.lexists(dst):
         raise FileExistsError(f"destination already exists: {dst}")
     operations = [
         op_mkdir(dst.parent),

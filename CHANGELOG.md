@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.11.1 — 2026-12-14
+
+- **Per-target waivers on every aggregated finding.** Path waivers previously
+  matched only a finding's representative path, so waiving one file could
+  silently green sibling files in the same aggregated rule. `knowledge-format`,
+  `see-also-broken`, `duplicate-knowledge-id`, `duplicate-canonical`,
+  `tmp-overdue`, `git-unavailable`, `scan-incomplete`, `governance-overlap`,
+  `skill-copy-drift`, `skill-plugin-shadow` and `host-manifest-drift` now
+  partition targets per waiver: waived targets move to `waived` (one entry per
+  target) while unwaived siblings stay in `findings`.
+- **`knowledge/v1` impossible calendar dates are reported, not crashed on.**
+  `as_of`/`updated` values matching `YYYY-MM-DD` are checked against the real
+  calendar (e.g. `2026-02-31`, `2026-13-01` become `knowledge-format` issues
+  instead of crashing freshness calculation with `ValueError` and exit 1). The
+  parsed date object drives ordering and staleness checks.
+- **`plan move` never follows a final symlink.** `plan_move()` now resolves only
+  the parent directory, keeping the link itself as the operation target so
+  moving a symlink moves the link (not the file it points at) and a dangling
+  symlink destination is still refused; symlinked parent dirs are resolved.
+- **`hub validate` and the scanner agree on index-exempt knowledge files.** Both
+  now share one `COMMON_KNOWLEDGE_NAMES` set (`README.md`, `AGENTS.md`,
+  `index.md`, `SKILL.md`), so strict `hub validate` no longer reports the three
+  non-README names as unindexed while `doctor` exempts them.
+- **`spec.path: ./` placeholder rows are never "unscanned".** Register rows
+  using the legal no-directory `./`/`.` placeholder no longer trigger false
+  `registry-drift` when the Hub itself is a git repository outside configured
+  roots.
+- **`register/v1` empty-scalar validation and ports checks.** The YAML subset
+  parser distinguishes an empty scalar from a nested block (`<block>` is only
+  set when indented content follows), so unquoted empty required `spec` values
+  (e.g. `host:`, `ssh:`) are flagged like quoted `''`. Active `ports` rows now
+  check both `host` and `url` empties; retired rows may leave them empty.
+- **Absent `hub.yaml` `schema_version` means schema 1 everywhere.** `hub
+  validate`, layout resolution and `hub.schema.json` now share one contract
+  (`schema_version` optional, absent = 1); an unsupported explicit version is
+  still rejected.
+- **Scoped `scan-incomplete` sees every unreadable directory.** The scan
+  registry keeps the full error list (`scan_errors.errors`) alongside the
+  capped `examples`, so scope filtering and counts no longer depend on a
+  10-entry truncation when outside-scope errors fill the examples.
+- **Docs and CLI help match behavior.** README/README_CN and the Hub skill
+  describe git-Hub descent into project/tool containers with non-project trees
+  skipped; `guster state prune` help and READMEs state that a plan survives only
+  when it is both among the newest `--keep-plans` and within `--keep-days`;
+  CTX-02/CTX-10/CTX-11 specs and the knowledge/v1 contract reflect the above.
+  Adds 34 regression tests (408 → 442).
+
 ## 0.11.0 — 2026-12-12
 
 - **Bytecode-free plugin execution & `.gitignore` hygiene.** `bin/guster` now

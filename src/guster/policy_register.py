@@ -42,6 +42,11 @@ _PRE_REPO_TRANSITION_RE = re.compile(
 _REGISTER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 
+def _is_placeholder_path(raw: str) -> bool:
+    """`./` or `.`: the legal spec.path of a row that owns no directory."""
+    return raw.strip().rstrip("/") == "."
+
+
 def _is_planned_row(row: Dict[str, str]) -> bool:
     if row.get("status") in {"planned", "pending"}:
         return True
@@ -154,8 +159,8 @@ def _validate_sibling_register(path: Path, known_hosts: Set[str]) -> Optional[Di
                     issues.append(f"row {rid or '?'} empty spec.{req}")
             if status != "retired":
                 for req in ("host", "url"):
-                    if req == "host" and f"spec.{req}" in row and not (row.get(f"spec.{req}") or "").strip():
-                        issues.append(f"row {rid or '?'} empty spec.host")
+                    if f"spec.{req}" in row and not (row.get(f"spec.{req}") or "").strip():
+                        issues.append(f"row {rid or '?'} empty spec.{req}")
     for rid, count in seen_ids.items():
         if count > 1:
             issues.append(f"id {rid!r} appears {count} times")
@@ -270,7 +275,11 @@ def check_registry_drift(
                         stats["registry_rows_planned"] = stats.get("registry_rows_planned", 0) + 1
                     else:
                         dead_rows.append(raw)
-                elif getattr(config, "scope", "machine") == "machine" and key not in machine_paths:
+                elif (
+                    not _is_placeholder_path(raw)
+                    and getattr(config, "scope", "machine") == "machine"
+                    and key not in machine_paths
+                ):
                     if not _is_covered_non_git_workspace(
                         resolved, hub_root, config.roots, getattr(config, "zones", ())
                     ):

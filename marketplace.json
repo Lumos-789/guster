@@ -4,7 +4,7 @@
     {
       "name": "guster",
       "source": "./",
-      "version": "0.11.0",
+      "version": "0.11.1",
       "description": "Discover, audit, plan and evolve agent context across projects, skills, tools, knowledge and credentials; optionally scaffold a lightweight Guster Hub for durable knowledge and project state.",
       "displayName": "Guster",
       "displayName_i18n": {

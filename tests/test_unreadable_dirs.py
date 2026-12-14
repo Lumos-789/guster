@@ -100,9 +100,8 @@ class Unreadable(unittest.TestCase):
 
     def assertOneUnreadable(self, registry, policy, locked: Path) -> None:
         """One directory, one `<directory>: Permission denied` entry, one high finding."""
-        self.assertEqual(
-            registry["scan_errors"], {"count": 1, "examples": [f"{locked.resolve()}: {DENIED}"]}
-        )
+        entry = f"{locked.resolve()}: {DENIED}"
+        self.assertEqual(registry["scan_errors"], {"count": 1, "examples": [entry], "errors": [entry]})
         [finding] = [item for item in policy["findings"] if item["rule"] == "scan-incomplete"]
         self.assertEqual((finding["severity"], finding["path"]), ("high", str(locked.resolve())))
         self.assertEqual(policy["stats"]["scan_walk_errors"], 1)
@@ -268,8 +267,9 @@ class CommandLevelTests(Unreadable):
         with self.lock(self.projects[0]) as locked:
             code, out, err = self.run_cli(["scan", "--json", "--root", str(self.ws), "--state-dir", str(self.state)])
         self.assertEqual(code, 0, err)
+        entry = f"{locked}: {DENIED}"
         self.assertEqual(
-            json.loads(out)["scan_errors"], {"count": 1, "examples": [f"{locked}: {DENIED}"]}
+            json.loads(out)["scan_errors"], {"count": 1, "examples": [entry], "errors": [entry]}
         )
 
 

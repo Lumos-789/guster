@@ -62,7 +62,7 @@ ln -s "$(pwd)/bin/guster" ~/.local/bin/guster
 | `guster doctor` | 跑规则并写 `findings.json`；支持 `--severity`、`--rule`、`--limit`、`--compact` 过滤与精简输出 |
 | `guster score` | 计算指标和 CHI，追加 `metrics.jsonl`；`--fail-under N` 变成门禁（低于则退出码 2）。`--trend` 展示最近 10 条快照——带 `--json` 时作为指标对象的 `trend` 字段输出 |
 | `guster check` | `scan` + `doctor` + `score --trend` 一条命令跑完；支持 `--severity`、`--rule`、`--limit`、`--compact`；退出码承接过滤后的 finding 语义 |
-| `guster state prune` | 清理陈旧的 `scoped/<hash>/` 目录、超期 `plans/*.json` 与 `backups/*`，并压缩 `metrics.jsonl`（支持 `--dry-run`、`--keep-days`、`--keep-plans`、`--max-metrics-lines`） |
+| `guster state prune` | 清理陈旧的 `scoped/<hash>/` 目录、超期 `plans/*.json` 与 `backups/*`，并压缩 `metrics.jsonl`（支持 `--dry-run`、`--keep-days`、`--keep-plans`、`--max-metrics-lines`）；计划同时满足「位列最新 `--keep-plans` 个」与「未超 `--keep-days` 天」才保留 |
 | `guster zones list/add/remove` | 管理 `config.json` 里的机器 zone |
 | `guster plan findings` | 把发现转成审阅清单 |
 | `guster plan move` | 计划一次带备份的移动（不再自动写指针） |
@@ -154,7 +154,7 @@ guster hub init --path <hub> --knowledge notes --projects work --tools scripts -
 
 `hub.yaml` schema 2 下布局是声明式的：`knowledge` 与 `projects` 必须在 `paths` 下显式声明——缺一个直接 fail-loud——其余节（如 `tools`）可选。相对声明必须留在 Hub 内；任何节都可以改声明为外部路径（绝对路径或 `~/`）。声明记录在 `hub.yaml` 的 `paths` 下，之后也可以修改。`hub init` 的 `--knowledge`、`--projects`、`--tools` 三个参数只接受 Hub 内的相对路径；要声明 Hub 之外的分区，在创建后编辑 `hub.yaml` 的 `paths`。
 
-扫描按目录是否存在走，不是开关：`hub.yaml` 没有 `profile` 概念（旧版残留的键会被忽略，未知的 manifest 顶层键同样忽略）。knowledge 子区是动态发现的，不写死枚举——knowledge 根下任意一层目录（`general/`、`projects/`、`machines/`……）都会被扫描并做索引检查。Hub 只要有配置的项目状态根、`register/`、`handoff/`、`reports/`、`output/`、`.agents/plans/` 和 `strategy.md`，就会被扫到；其余 Hub 目录不扫。Hub 自己的 `AGENTS.md` 与 `README.md` 是入口文档：其中的指针与知识索引同级受检，Hub 范围和全机运行都查。检出在 Hub 分区里的仓库算项目、不算 Hub 内容：遍历到它的 git 根即止，要审计它就把其上级目录加为扫描根（`guster init --root <dir>`）。`out/`、`.manual-site/`、`.playwright-mcp/`、`.codegraph/` 等生成物或运行态不作为知识源。`--scope hub` 覆盖 Hub 目录及声明在 Hub 之外的各分区；本地 wiki 和机器级凭据归机器范围。
+扫描按目录是否存在走，不是开关：`hub.yaml` 没有 `profile` 概念（旧版残留的键会被忽略，未知的 manifest 顶层键同样忽略）。knowledge 子区是动态发现的，不写死枚举——knowledge 根下任意一层目录（`general/`、`projects/`、`machines/`……）都会被扫描并做索引检查。Hub 只要有配置的项目状态根、`register/`、`handoff/`、`reports/`、`output/`、`.agents/plans/` 和 `strategy.md`，就会被扫到；其余 Hub 目录不扫。Hub 自己的 `AGENTS.md` 与 `README.md` 是入口文档：其中的指针与知识索引同级受检，Hub 范围和全机运行都查。检出在 Hub 分区里的仓库算项目、不算 Hub 内容。全机运行时，位于已配置扫描根之下的 Hub 和普通目录一样被遍历：Hub 本身是 git 仓库就会被记录，遍历并继续下钻它的项目与工具容器（含嵌套仓库），只跳过 Hub 的非项目树（`knowledge/`、`register/`、`reports/`、`handoff/`、`output/`、`archive/`、`tmp/`）；其余情况下遍历到仓库的 git 根即止，要审计遍历够不到的仓库，就把一个本身不是仓库的上级目录加为扫描根（`guster init --root <dir>`）。`out/`、`.manual-site/`、`.playwright-mcp/`、`.codegraph/` 等生成物或运行态不作为知识源。`--scope hub` 覆盖 Hub 目录及声明在 Hub 之外的各分区；本地 wiki 和机器级凭据归机器范围。
 
 ## 健康模型
 
@@ -197,7 +197,7 @@ CHI = 0.20 SSR + 0.15 RBR + 0.15 PCR + 0.15 ICR
 
 两份机器可读格式都带 JSON Schema（draft 2020-12）契约，字段全部从读写它们的代码实况推导：
 
-- [`schemas/hub.schema.json`](schemas/hub.schema.json) —— `hub.yaml` 清单。脚手架生成的 manifest 首行自带 yaml-language-server modeline，VS Code YAML 扩展（或任何接 yaml-language-server 的编辑器）零配置即可校验：
+- [`schemas/hub.schema.json`](schemas/hub.schema.json) —— `hub.yaml` 清单。`schema_version` 可省略：缺省时 `guster hub validate` 与扫描器都按 schema 1 读取。脚手架生成的 manifest 首行自带 yaml-language-server modeline，VS Code YAML 扩展（或任何接 yaml-language-server 的编辑器）零配置即可校验：
 
   ```yaml
   # yaml-language-server: $schema=https://raw.githubusercontent.com/Lumos-789/guster/main/schemas/hub.schema.json

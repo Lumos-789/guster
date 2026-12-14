@@ -121,7 +121,7 @@ def run_policy(
     scoped = scope_roots(config)
     waivers = load_waivers(hub)
 
-    findings.extend(check_scan_completeness(registry, scoped))
+    findings.extend(check_scan_completeness(registry, scoped, waivers=waivers, hub=hub, waived_out=waived))
     findings.extend(
         check_resident_budget(
             home,
@@ -133,7 +133,7 @@ def run_policy(
     )
     if scope != "hub":
         findings.extend(check_skill_metadata(skills, home, stats))
-        findings.extend(check_skill_copy_drift(skills))
+        findings.extend(check_skill_copy_drift(skills, waivers=waivers, hub=hub, waived_out=waived))
     knowledge, knowledge_index_findings = check_knowledge_index(
         artifacts, stats, waivers=waivers, hub=hub, waived_out=waived
     )
@@ -143,7 +143,9 @@ def run_policy(
             artifacts, hub, hub_layout, stats, waivers=waivers, waived_out=waived
         )
     )
-    findings.extend(check_duplicate_canonical(registry, stats))
+    findings.extend(
+        check_duplicate_canonical(registry, stats, waivers=waivers, hub=hub, waived_out=waived)
+    )
     structured_notes, note_findings = check_structured_notes(knowledge, stats)
     findings.extend(note_findings)
     findings.extend(
@@ -181,9 +183,13 @@ def run_policy(
             waived_out=waived,
         )
     )
-    findings.extend(check_governance_overlap(registry))
-    findings.extend(check_tmp_hygiene(projects))
-    findings.extend(check_plugin_manifests(registry))
+    findings.extend(
+        check_governance_overlap(registry, waivers=waivers, hub=hub, waived_out=waived)
+    )
+    findings.extend(check_tmp_hygiene(projects, waivers=waivers, hub=hub, waived_out=waived))
+    findings.extend(
+        check_plugin_manifests(registry, waivers=waivers, hub=hub, waived_out=waived)
+    )
     findings.extend(
         check_registry_drift(
             registry,

@@ -192,6 +192,7 @@ RULE_SPECS: Tuple[RuleSpec, ...] = (
 )
 
 RULES_BY_NAME: Dict[str, RuleSpec] = {spec.name: spec for spec in RULE_SPECS}
+COMMON_KNOWLEDGE_NAMES = frozenset({"readme.md", "agents.md", "index.md", "skill.md"})
 WAIVABLE_RULES = frozenset(
     spec.name for spec in RULE_SPECS if spec.name not in {"out-of-scope", "finding-cap"}
 )

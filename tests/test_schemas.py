@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from guster.executor import apply_plan  # noqa: E402
 from guster.hub import plan_init_hub, validate_hub  # noqa: E402
-from guster.layout import load_manifest  # noqa: E402
+from guster.layout import hub_schema_version, load_manifest  # noqa: E402
 from guster.planner import (  # noqa: E402
     PLAN_ID_RE,
     PLAN_OPERATION_FIELDS,
@@ -195,6 +195,12 @@ class HubSchemaTests(unittest.TestCase):
             "paths": {"knowledge": "kb", "projects": "proj", "tools": "tools"},
         }
         self.assertEqual(validate(declared, HUB_SCHEMA), [])
+
+    def test_schema_version_is_optional_and_absent_means_schema_1(self) -> None:
+        self.assertNotIn("schema_version", HUB_SCHEMA.get("required", []))
+        self.assertEqual(validate({"name": "Demo"}, HUB_SCHEMA), [])
+        self.assertEqual(hub_schema_version({"name": "Demo"}), "1")
+        self.assertEqual(hub_schema_version({"schema_version": "2"}), "2")
 
     def test_unknown_top_level_key_is_tolerated(self) -> None:
         self.assertEqual(validate({"schema_version": "1", "surprise": "x"}, HUB_SCHEMA), [])

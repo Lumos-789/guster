@@ -234,7 +234,7 @@ def scan(config: ScanConfig) -> Dict[str, Any]:
         "unconfigured": config.unconfigured,
         "auto_roots": config.auto_roots,
         "workspaces": [str(root) for root in roots],
-        "scan_errors": {"count": len(walk_errors), "examples": walk_errors[:10]},
+        "scan_errors": {"count": len(walk_errors), "examples": walk_errors[:10], "errors": walk_errors},
         "zones": [
             {
                 "path": str(Path(item["path"]).expanduser()),

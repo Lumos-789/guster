@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -14,8 +14,11 @@ from .policy_common import (
     KNOWLEDGE_STATUSES,
     KNOWLEDGE_TYPES,
     REGISTRY_REMOTE_FORM,
+    calendar_date,
     finding,
+    partition_items_by_waiver,
     partition_targets_by_waiver,
+    record_waived,
     resolved_str,
 )
 from .util import (
@@ -181,18 +184,18 @@ def check_knowledge_v1(
         topic = head.get("topic")
         if not isinstance(topic, str) or not topic.strip():
             issues.append("topic is missing or empty")
+        as_of_value, updated_value = head.get("as_of"), head.get("updated")
+        dates: Dict[str, Optional[date]] = {}
         for date_key in ("as_of", "updated"):
             value = head.get(date_key)
             if not isinstance(value, str) or not DATE_ONLY_RE.match(value):
                 issues.append(f"{date_key} is missing or not YYYY-MM-DD: {value!r}")
-        as_of_value, updated_value = head.get("as_of"), head.get("updated")
-        if (
-            isinstance(as_of_value, str)
-            and isinstance(updated_value, str)
-            and DATE_ONLY_RE.match(as_of_value)
-            and DATE_ONLY_RE.match(updated_value)
-            and updated_value < as_of_value
-        ):
+                continue
+            dates[date_key] = calendar_date(value)
+            if dates[date_key] is None:
+                issues.append(f"{date_key} is not a real calendar date: {value!r}")
+        as_of_date, updated_date = dates.get("as_of"), dates.get("updated")
+        if as_of_date is not None and updated_date is not None and updated_date < as_of_date:
             issues.append(f"updated {updated_value} predates as_of {as_of_value}")
         if "see_also" in head and not isinstance(head.get("see_also"), list):
             issues.append("see_also must be an inline list like [id-a, id-b]")
@@ -216,71 +219,99 @@ def check_knowledge_v1(
             isinstance(doc_type, str)
             and doc_type in KNOWLEDGE_STALE_TYPES
             and doc_status == "active"
-            and isinstance(updated_value, str)
-            and DATE_ONLY_RE.match(updated_value)
+            and updated_date is not None
         ):
-            age = (today - datetime.strptime(updated_value, "%Y-%m-%d").date()).days
+            age = (today - updated_date).days
             if age > KNOWLEDGE_STALE_DAYS:
                 stale_entries.append((path_str, updated_value))
     stats["knowledge_format_bad"] = len(format_bad)
     stats["see_also_broken"] = len(broken_refs)
     stats["knowledge_stale"] = len(stale_entries)
-    if format_bad:
-        findings.append(
-            finding(
-                "knowledge-format",
-                "medium",
-                "knowledge/v1 files violate the format contract",
-                format_bad[0][0],
-                f"{len(format_bad)} file(s) declare knowledge/v1 but break the contract: "
-                + "; ".join(
-                    f"{Path(p).name}: {', '.join(items[:3])}" for p, items in format_bad[:5]
-                ),
-                "Fix the metadata per the CTX-11 contract (reference/spec.md), or drop the schema header.",
-                {
-                    "count": len(format_bad),
-                    "issues": [
-                        f"{Path(p).name}: {', '.join(items[:3])}"
-                        for p, items in format_bad[:20]
-                    ],
-                },
-            )
+
+    def entry_path(entry: Tuple[str, Any]) -> str:
+        return entry[0]
+
+    def issue_line(path_str: str, items: List[str]) -> str:
+        return f"{Path(path_str).name}: {', '.join(items[:3])}"
+
+    def contract(entries: List[Tuple[str, List[str]]]) -> Dict[str, Any]:
+        return finding(
+            "knowledge-format",
+            "medium",
+            "knowledge/v1 files violate the format contract",
+            entries[0][0],
+            f"{len(entries)} file(s) declare knowledge/v1 but break the contract: "
+            + "; ".join(issue_line(path_str, items) for path_str, items in entries[:5]),
+            "Fix the metadata per the CTX-11 contract (reference/spec.md), or drop the schema header.",
+            {
+                "count": len(entries),
+                "issues": [issue_line(path_str, items) for path_str, items in entries[:20]],
+            },
         )
-    if broken_refs:
-        first_path, first_missing = broken_refs[0]
+
+    if format_bad:
+        active, waived_pairs = partition_items_by_waiver(
+            "knowledge-format", format_bad, entry_path, waivers, hub
+        )
+        for entry, reason in waived_pairs:
+            record_waived(waived_out, contract([entry]), reason)
+        if active:
+            findings.append(contract(active))
+
+    def broken(entries: List[Tuple[str, List[str]]]) -> Dict[str, Any]:
+        first_path, first_missing = entries[0]
         described = [
             f"{ref} (file exists but does not declare knowledge/v1)"
             if ref in knowledge_yaml_stems
             else ref
             for ref in first_missing[:5]
         ]
-        findings.append(
-            finding(
-                "see-also-broken",
-                "medium",
-                "see_also references point at ids that do not exist",
-                first_path,
-                f"{len(broken_refs)} file(s) reference unknown ids; "
-                f"first: {', '.join(described)}.",
-                "Point see_also at existing ids only; rename both sides together, or drop the stale reference.",
-                {"count": len(broken_refs), "refs": first_missing[:10]},
-            )
+        return finding(
+            "see-also-broken",
+            "medium",
+            "see_also references point at ids that do not exist",
+            first_path,
+            f"{len(entries)} file(s) reference unknown ids; first: {', '.join(described)}.",
+            "Point see_also at existing ids only; rename both sides together, or drop the stale reference.",
+            {"count": len(entries), "refs": first_missing[:10]},
         )
+
+    if broken_refs:
+        active, waived_pairs = partition_items_by_waiver(
+            "see-also-broken", broken_refs, entry_path, waivers, hub
+        )
+        for entry, reason in waived_pairs:
+            record_waived(waived_out, broken([entry]), reason)
+        if active:
+            findings.append(broken(active))
     duplicate_ids = {doc_id: owners for doc_id, owners in id_owners.items() if len(owners) > 1}
     stats["knowledge_duplicate_ids"] = len(duplicate_ids)
-    if duplicate_ids:
-        first_id, owners = sorted(duplicate_ids.items())[0]
-        findings.append(
-            finding(
-                "duplicate-knowledge-id",
-                "medium",
-                "The same knowledge id lives in more than one file",
-                owners[0],
-                f"{len(duplicate_ids)} id(s) are duplicated; {first_id}: {owners[:3]}.",
-                "One fact, one file: merge the files or split the ids so each id has exactly one home.",
-                {"count": len(duplicate_ids), "ids": sorted(duplicate_ids)[:10]},
-            )
+
+    def duplicated(ids: Dict[str, List[str]]) -> Dict[str, Any]:
+        first_id, owners = sorted(ids.items())[0]
+        return finding(
+            "duplicate-knowledge-id",
+            "medium",
+            "The same knowledge id lives in more than one file",
+            owners[0],
+            f"{len(ids)} id(s) are duplicated; {first_id}: {owners[:3]}.",
+            "One fact, one file: merge the files or split the ids so each id has exactly one home.",
+            {"count": len(ids), "ids": sorted(ids)[:10]},
         )
+
+    still: Dict[str, List[str]] = {}
+    for doc_id, owners in sorted(duplicate_ids.items()):
+        active, waived_pairs = partition_items_by_waiver(
+            "duplicate-knowledge-id", owners, str, waivers, hub
+        )
+        for path_str, reason in waived_pairs:
+            entry = duplicated({doc_id: owners})
+            entry["path"] = path_str
+            record_waived(waived_out, entry, reason)
+        if len(active) > 1:
+            still[doc_id] = active
+    if still:
+        findings.append(duplicated(still))
     if stale_entries:
         stale_paths = [path_str for path_str, _ in stale_entries]
         updated_by_path = dict(stale_entries)
@@ -321,30 +352,45 @@ def check_knowledge_v1(
 
 
 def check_duplicate_canonical(
-    registry: Dict[str, Any], stats: Dict[str, Any]
+    registry: Dict[str, Any],
+    stats: Dict[str, Any],
+    waivers: Sequence[Dict[str, str]] = (),
+    hub: Optional[Path] = None,
+    waived_out: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
-    findings: List[Dict[str, Any]] = []
     multi_topics = (registry.get("topics") or {}).get("multi_topics") or []
     stats["duplicate_knowledge"] = len(multi_topics)
-    if multi_topics:
-        examples = [path for topic in multi_topics[:4] for path in topic.get("paths", [])[:2]]
-        reasons = sorted({str(topic.get("reason")) for topic in multi_topics})
-        findings.append(
-            finding(
-                "duplicate-canonical",
-                "medium",
-                "The same fact has more than one home",
-                examples[0] if examples else "",
-                f"{len(multi_topics)} topic(s) have more than one source ({', '.join(reasons)}).",
-                "Pick one canonical home and replace the others with pointers; keep a copy only when it is generated and verified.",
-                {
-                    "count": len(multi_topics),
-                    "topics": [topic.get("key") for topic in multi_topics[:10]],
-                    "examples": examples[:10],
-                },
-            )
+    if not multi_topics:
+        return []
+
+    def multi_homes(topics: List[Dict[str, Any]]) -> Dict[str, Any]:
+        examples = [path for topic in topics[:4] for path in topic.get("paths", [])[:2]]
+        reasons = sorted({str(topic.get("reason")) for topic in topics})
+        return finding(
+            "duplicate-canonical",
+            "medium",
+            "The same fact has more than one home",
+            examples[0] if examples else "",
+            f"{len(topics)} topic(s) have more than one source ({', '.join(reasons)}).",
+            "Pick one canonical home and replace the others with pointers; keep a copy only when it is generated and verified.",
+            {
+                "count": len(topics),
+                "topics": [topic.get("key") for topic in topics[:10]],
+                "examples": examples[:10],
+            },
         )
-    return findings
+
+    still: List[Dict[str, Any]] = []
+    for topic in multi_topics:
+        paths = [str(path) for path in topic.get("paths", [])]
+        active, waived_pairs = partition_items_by_waiver(
+            "duplicate-canonical", paths, str, waivers, hub
+        )
+        for path_str, reason in waived_pairs:
+            record_waived(waived_out, multi_homes([{**topic, "paths": [path_str]}]), reason)
+        if len(active) > 1:
+            still.append({**topic, "paths": active})
+    return [multi_homes(still)] if still else []
 
 
 def check_structured_notes(

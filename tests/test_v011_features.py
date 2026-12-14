@@ -68,8 +68,8 @@ class Sandbox011(unittest.TestCase):
 
 
 class LauncherAndVersionTests(Sandbox011):
-    def test_version_is_0110_and_bin_guster_writes_no_pycache(self) -> None:
-        self.assertEqual(__version__, "0.11.0")
+    def test_version_is_0111_and_bin_guster_writes_no_pycache(self) -> None:
+        self.assertEqual(__version__, "0.11.1")
         plugin_copy = self.tmp / "plugin-cache-copy"
         shutil.copytree(
             ROOT,
@@ -82,7 +82,7 @@ class LauncherAndVersionTests(Sandbox011):
             text=True,
             check=True,
         )
-        self.assertIn("0.11.0", proc.stdout)
+        self.assertIn("0.11.1", proc.stdout)
         pycaches = list(plugin_copy.rglob("__pycache__")) + list(plugin_copy.rglob("*.pyc"))
         self.assertEqual(pycaches, [])
 

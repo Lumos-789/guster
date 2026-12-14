@@ -30,9 +30,9 @@ The lite Hub intentionally ships only:
 
 It does **not** ship `handoff/` or `reports/`. Add those later only when the workflow needs them. Missing optional directories are ignored by the scanner.
 
-Under `hub.yaml` schema 2 the layout is declarative: `knowledge` and `projects` must be declared under `paths` — a missing declaration fails loud — while every other section (such as `tools`) is optional and may live outside the Hub.
+Under `hub.yaml` schema 2 the layout is declarative: `knowledge` and `projects` must be declared under `paths` — a missing declaration fails loud — while every other section (such as `tools`) is optional and may live outside the Hub. A manifest without `schema_version` is schema 1 for both `hub validate` and the scanner.
 
-There is no mode switch: the scanner follows the directories that exist — `hub.yaml` has no `profile` concept, and a leftover key from an older version is ignored like any unknown top-level manifest key. Knowledge subzones are discovered, not enumerated: every first-level directory under the knowledge root (`general/`, `projects/`, `machines/`, ...) is scanned and index-checked, whatever it is named. A fuller hub is also scanned across `register/`, `handoff/`, `reports/`, `output/`, `.agents/plans/` and `strategy.md` when present; other hub directories are not scanned. The hub's own `AGENTS.md` and `README.md` are entry documents: their pointers are checked like the knowledge index's. Generated directories such as `out/` are not knowledge sources. `--scope hub` excludes local wiki and machine-level secrets.
+There is no mode switch: the scanner follows the directories that exist — `hub.yaml` has no `profile` concept, and a leftover key from an older version is ignored like any unknown top-level manifest key. Knowledge subzones are discovered, not enumerated: every first-level directory under the knowledge root (`general/`, `projects/`, `machines/`, ...) is scanned and index-checked, whatever it is named. `README.md`, `AGENTS.md`, `index.md` and `SKILL.md` are exempt from the index check in both `hub validate` and `doctor`. A fuller hub is also scanned across `register/`, `handoff/`, `reports/`, `output/`, `.agents/plans/` and `strategy.md` when present; other hub directories are not scanned. The hub's own `AGENTS.md` and `README.md` are entry documents: their pointers are checked like the knowledge index's. Generated directories such as `out/` are not knowledge sources. `--scope hub` excludes local wiki and machine-level secrets.
 
 ## Workflow
 
@@ -58,7 +58,7 @@ guster hub init --path <hub> --knowledge notes --projects work --tools scripts -
 
 Relative paths stay inside the Hub (no `..`, no absolute); any section may instead be declared external (absolute or `~/`). To change them later, edit the `paths` map in `hub.yaml`, then run `guster hub validate`.
 
-The same manifest carries `doctor.waivers`: findings the owner knowingly accepts, each with a `reason` and an optional `path`. Keep them in the hub so the decision is versioned next to the corpus it protects.
+The same manifest carries `doctor.waivers`: findings the owner knowingly accepts, each with a `reason` and an optional `path` that matches one target at a time. Keep them in the hub so the decision is versioned next to the corpus it protects.
 
 3. Validate and score it:
 

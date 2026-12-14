@@ -237,6 +237,16 @@ def parse_yaml_head(text: str) -> Dict[str, Any]:
     return data
 
 
+def _nested_block_follows(lines: List[str], start: int, indent: int) -> bool:
+    """Whether the next content line is indented under the key that sits at `indent`."""
+    for candidate in lines[start:]:
+        stripped = candidate.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return len(candidate) - len(candidate.lstrip(" ")) > indent
+    return False
+
+
 def parse_register_rows(text: str, *, include_spec: bool = False) -> List[Dict[str, str]]:
     """Parse the rows of a register/v1 table (`register/*.yaml`)."""
     rows: List[Dict[str, str]] = []
@@ -310,8 +320,10 @@ def parse_register_rows(text: str, *, include_spec: bool = False) -> List[Dict[s
                         current[f"spec.{key}"] = unquote(raw)
                         if key == "repo_status":
                             current["repo_status"] = unquote(raw)
-                    else:
+                    elif _nested_block_follows(lines, index + 1, indent):
                         current[f"spec.{key}"] = "<block>"
+                    else:
+                        current[f"spec.{key}"] = ""
         elif key == "spec" and raw == "":
             in_spec = True
         elif key == "spec" and raw.startswith("{"):

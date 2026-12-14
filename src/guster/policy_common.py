@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .discover import in_scope_path
+from .rules import COMMON_KNOWLEDGE_NAMES
 from .util import GIT_NOT_FOUND, read_text
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
-COMMON_KNOWLEDGE_NAMES = {"readme.md", "agents.md", "index.md", "skill.md"}
 MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov", ".wav", ".mp3"}
 RESIDENT_ENTRIES = (
     (".zcode", "AGENTS.md"),
@@ -104,6 +104,14 @@ def extract_filename_date(path: Path) -> str:
     except ValueError:
         return ""
     return f"{year}-{month}-{day}"
+
+
+def calendar_date(value: str) -> Optional[date]:
+    """The date a `DATE_ONLY_RE` string names, or None when it names no real day."""
+    try:
+        return date(int(value[0:4]), int(value[5:7]), int(value[8:10]))
+    except ValueError:
+        return None
 
 
 def suggest_slot(name: str, is_dir: bool) -> str:
@@ -216,6 +224,35 @@ def partition_targets_by_waiver(
         else:
             waived.append((target, reason))
     return active, waived
+
+
+def partition_items_by_waiver(
+    rule: str,
+    items: Sequence[Any],
+    path_of: Callable[[Any], str],
+    waivers: Sequence[Dict[str, str]],
+    hub: Optional[Path] = None,
+) -> Tuple[List[Any], List[Tuple[Any, str]]]:
+    """The same split over records, so each waived record keeps its payload."""
+    active: List[Any] = []
+    waived: List[Tuple[Any, str]] = []
+    for item in items:
+        reason = waiver_reason_for_path(rule, path_of(item), waivers, hub)
+        if reason is None:
+            active.append(item)
+        else:
+            waived.append((item, reason))
+    return active, waived
+
+
+def record_waived(
+    waived_out: Optional[List[Dict[str, Any]]], item: Dict[str, Any], reason: str
+) -> None:
+    """File one single-target copy of an aggregated finding under `waived`."""
+    if waived_out is None:
+        return
+    item["waiver_reason"] = reason
+    waived_out.append(item)
 
 
 def cap_rule(findings: List[Dict[str, Any]], rule: str, limit: int) -> List[Dict[str, Any]]:

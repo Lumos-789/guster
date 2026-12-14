@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .layout import hub_projects_pruner, resolve_hub_layout
 from .probe import list_dir, probe_exists, probe_is_dir, probe_is_file, record_walk_error
+from .rules import COMMON_KNOWLEDGE_NAMES
 from .util import (
     EXCLUDE_DIRS,
     first_heading,
@@ -435,7 +436,7 @@ def scan_project_agents(
                 if kind == "knowledge":
                     indexed = (
                         None
-                        if path.name.lower() in {"readme.md", "agents.md", "index.md", "skill.md"}
+                        if path.name.lower() in COMMON_KNOWLEDGE_NAMES
                         else is_indexed(path.name, index_text, rel_in_agents)
                     )
                 else:
@@ -503,7 +504,7 @@ def scan_hub_knowledge(
         for path in iter_files(root, suffixes=suffixes, errors=errors, prune=pruner):
             indexed = None
             if check_index and kind == "knowledge":
-                if path.name.lower() in {"readme.md", "agents.md", "index.md", "skill.md"}:
+                if path.name.lower() in COMMON_KNOWLEDGE_NAMES:
                     indexed = None
                 else:
                     indexed = is_indexed(path.name, knowledge_index, relative(path, knowledge_root))
@@ -539,7 +540,7 @@ def scan_local_wiki(
             continue
         indexed = (
             None
-            if path.name.lower() in {"readme.md", "agents.md", "index.md", "skill.md"}
+            if path.name.lower() in COMMON_KNOWLEDGE_NAMES
             else is_indexed(path.name, index_text, relative(path, root))
         )
         records.append(

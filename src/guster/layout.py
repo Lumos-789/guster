@@ -76,13 +76,18 @@ def resolve_layout_entry(raw: str, key: str, hub_root: Path) -> Path:
     return candidate
 
 
+def hub_schema_version(manifest: Dict[str, Any]) -> str:
+    """The manifest's format major version; a manifest without the key is schema 1."""
+    return str(manifest.get("schema_version", "1"))
+
+
 def resolve_hub_layout(hub: Path) -> Dict[str, Path]:
     root = hub.expanduser().resolve()
     manifest = load_manifest(root / "hub.yaml")
     raw_paths = manifest.get("paths")
     paths = raw_paths if isinstance(raw_paths, dict) else {}
     resolved: Dict[str, Path] = {}
-    if str(manifest.get("schema_version", "1")) == "2":
+    if hub_schema_version(manifest) == "2":
         for key in HUB_CORE_SECTIONS:
             if key not in paths:
                 raise ValueError(f"hub schema 2 must declare the '{key}' section")

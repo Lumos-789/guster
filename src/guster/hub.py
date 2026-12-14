@@ -8,8 +8,9 @@ from typing import Any, Dict, List, Optional
 from . import __version__
 from .config import ConfigError, load_config
 from .executor import apply_plan
-from .layout import DEFAULT_PATHS, load_manifest, resolve_hub_layout, validate_layout_value
+from .layout import DEFAULT_PATHS, hub_schema_version, load_manifest, resolve_hub_layout, validate_layout_value
 from .planner import build_plan, op_mkdir, op_write, save_plan
+from .rules import COMMON_KNOWLEDGE_NAMES
 from .util import DATE_ONLY_RE, EXCLUDE_DIRS, is_indexed, iter_files, now_iso, read_text, relative, save_json, today_iso, unique_suffix
 
 
@@ -172,7 +173,7 @@ def validate_hub(target: Path, strict: bool = True) -> Dict[str, Any]:
         elif (hub / "hub.yaml").is_file():
             errors.append(message)
     else:
-        if manifest.get("schema_version") not in {"1", "2"}:
+        if hub_schema_version(manifest) not in {"1", "2"}:
             errors.append(f"unsupported hub schema: {manifest.get('schema_version') or '(absent)'}")
         minimum = manifest.get("min_guster")
         if minimum and _version_tuple(minimum) > _version_tuple(__version__):
@@ -198,7 +199,7 @@ def validate_hub(target: Path, strict: bool = True) -> Dict[str, Any]:
                 for note in sorted(
                     iter_files(subzone, suffixes={".md", ".json", ".yaml", ".yml"})
                 ):
-                    if note.name.lower() == "readme.md":
+                    if note.name.lower() in COMMON_KNOWLEDGE_NAMES:
                         continue
                     if not is_indexed(note.name, index, relative(note, knowledge_root)):
                         errors.append(f"knowledge note is not indexed: {_relative(note, hub)}")
