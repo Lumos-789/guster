@@ -45,7 +45,6 @@
   skipped; `guster state prune` help and READMEs state that a plan survives only
   when it is both among the newest `--keep-plans` and within `--keep-days`;
   CTX-02/CTX-10/CTX-11 specs and the knowledge/v1 contract reflect the above.
-  Adds 34 regression tests (408 → 442).
 
 ## 0.11.0 — 2026-12-12
 
@@ -308,12 +307,6 @@
   a read-only state directory or HOME. Such a run now creates no directory and
   takes no lock: it reads the baseline when one is stored, then scans. The
   write path is unchanged.
-- Tests pin four behaviours that were promised but not covered: `init
-  --project` leaves an existing `AGENTS.md` and `.agents/README.md` untouched,
-  a waiver `path` covers only the findings under it, a credential whose tracked
-  state is unverified costs SIR, and without a credential registry
-  `secret-undeclared` and `secret-missing` stay off. Five source mutations that
-  the suite let through are each caught now.
 - Docs: both skills say where the CLI lives — `bin/guster`, two levels above
   the SKILL.md, or the full path when `guster` is not on the `PATH`. The README
   states the git prerequisite, the absolute `hub` rule, what `git-unavailable`
@@ -350,8 +343,6 @@
   paths only, and an external section is declared by editing `hub.yaml`; the
   plugin's agent instructions say that `export` always writes a report; two
   source comments and one test fixture use neutral example names.
-- Verified on Python 3.9.6 and 3.14 (377 tests each), plus the three node tests.
-
 ## 0.9.7 — 2026-11-26
 
 - **Hub sections stop at nested repositories.** The hub walk over the project
@@ -419,9 +410,6 @@
   description no longer names a removed metric. The pip console entry is
   removed — the wheel never carried the templates, schemas or skills, so the
   installed command could not scaffold a hub.
-- Verified on Python 3.9.6 as well as 3.14 (294 tests each); 3.9 had only been
-  reviewed statically before.
-
 ## 0.9.6 — 2026-11-23
 
 - **Legacy hub layout names removed from the scanner.** The hub scan still
@@ -473,10 +461,9 @@
 
 ## 0.9.4 — 2026-11-19
 
-The hub contract catches up with the reference hub's 2026-11-19 restructure,
-and the format spec gains its first structured-knowledge contract. The plugin
-still ships no organization policy — it discovers what exists and validates
-what files declare.
+The hub contract is updated and the format spec gains its first
+structured-knowledge contract. The plugin still ships no organization policy —
+it discovers what exists and validates what files declare.
 
 - **Root README.md is optional** (relaxation): required root files are now
   `AGENTS.md` + `hub.yaml`; an existing root README.md stays untouched (no
@@ -568,10 +555,6 @@ what files declare.
   project), delete the old `projects/_registry.md`, and re-run
   `guster hub validate`. Until then `hub attach`/`hub status` refuse the hub
   and doctor reports `registry-drift: Hub has no register/projects.yaml`.
-  192 py + 2 node tests green (+26 over 0.9.3, covering dynamic subzones, yaml
-  index checks, register drift/format/shape and vocabulary, knowledge/v1
-  typo visibility, the pointer/link/profile/GCR retirements and the score
-  output).
 
 ## 0.9.3 — 2026-11-18
 
@@ -604,8 +587,7 @@ manifests, and no flag pretends to do something it does not.
   allowlist now lives in the gitignored `.agents/` directory; the gate tool
   reads it from either location.
 - All five version sources (CLI, `pyproject.toml`, both plugin manifests,
-  `package.json`) realigned at 0.9.3; `test_manifest_versions_match` is green
-  again.
+  `package.json`) realigned at 0.9.3.
 
 Notable changes. Earlier history is in `git log`.
 
@@ -629,8 +611,7 @@ stated in attributable vocabulary.
   JSON. The scaffolded `hub.yaml` ships a yaml-language-server modeline on
   its first line, so the VS Code YAML extension validates it with zero
   configuration, and an agent hand-writing a batch plan has the exact field
-  contract to check against before the `apply` dry-run. `tests/test_schemas.py`
-  keeps both contracts honest with a stdlib-only mini validator.
+  contract to check against before the `apply` dry-run.
 - **CTX-09 optional keys**: a note header may carry `name` and `description`
   (the one-fact-per-file shape inspired by the Claude Code memory tool) and
   `superseded_by`, the path or stem of the note that replaced this one — pure
@@ -773,11 +754,9 @@ to end — first run, configuration, onboarding a project, and the patrol loop.
   formatted), placement before content (paths final before pointers are
   written). Deletions and distillations ride the classification table for
   user approval; company-tracked files are never migration targets.
-  Field-tested on two real projects (a migrated repo with a stale cross-repo
-  link and a stray root state doc): the lessons — search referencers by stem
-  before moving, override shape-based slot suggestions by classification,
-  delete `.moved.md` transition pointers after referencers update — are
-  folded back into the playbook.
+  Lessons from two real projects — search referencers by stem before moving,
+  override shape-based slot suggestions by classification, delete `.moved.md`
+  transition pointers after referencers update — are folded into the playbook.
 - SKILL.md wiring: trigger phrases for scattered/legacy context, a
   "Reformatting legacy context" section, and the reference entry.
 
