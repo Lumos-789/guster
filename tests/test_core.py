@@ -2485,7 +2485,7 @@ class DataAndConcurrencyTests(unittest.TestCase):
         write(self.home / "IdeaProjects" / "pkg" / "target.md", "# Private layout\n")
         self.assertIsNone(
             resolve_pointer("pkg/target.md", base, hub=None, home=self.home),
-            "~/IdeaProjects is no longer a hardcoded pointer anchor",
+            "IdeaProjects under home is no longer a hardcoded pointer anchor",
         )
 
     def test_walk_permission_errors_are_counted_into_stats(self):
@@ -2852,7 +2852,7 @@ class ReportPlanRegistryTests(unittest.TestCase):
 
         # a remote `host:/path` row names another machine: counted apart,
         # never drifted against the local disk
-        remote_row = registered + row("garden", "garden:/Users/Shared/garden")
+        remote_row = registered + row("garden", "garden:/srv/garden")
         register.write_text(remote_row, encoding="utf-8")
         result = run_policy_now()
         drift = self.drift_rules(result)

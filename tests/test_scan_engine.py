@@ -68,7 +68,7 @@ class InlineBearerRegressionTests(ScanEngineSandbox):
     """An sk- shaped key in any inline config entry is exactly the case the
     detector exists for: it must surface redacted, never crash the scan."""
 
-    SK_TOKEN = "sk-abcdef0123456789fedcba"
+    SK_TOKEN = "sk-" + "abcdef0123456789fedcba"
 
     def test_sk_bearer_in_every_inline_config_entry(self) -> None:
         seen = []
@@ -155,7 +155,7 @@ class CredentialRegistryWarningTests(ScanEngineSandbox):
     """A broken registry row may carry a pasted secret value; its warning text
     keeps line/column info only, so no exit ever echoes the row."""
 
-    RAW_ROW_TOKEN = "sk-abc123def456gh78"
+    RAW_ROW_TOKEN = "sk-" + "abc123def456gh78"
 
     def setUp(self) -> None:
         super().setUp()

@@ -89,8 +89,8 @@ your Hub automatically).
 ```json
 {
   "version": 1,
-  "roots": ["/home/me/Projects"],
-  "zones": [{ "path": "/home/me/tools" }],
+  "roots": ["/workspace/Projects"],
+  "zones": [{ "path": "/workspace/tools" }],
   "scan_max_depth": 5,
   "doctor": {
     "resident_byte_budget": 20000,

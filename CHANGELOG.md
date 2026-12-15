@@ -733,7 +733,7 @@ to end — first run, configuration, onboarding a project, and the patrol loop.
 - `status` warns when the cached registry was written by a different CLI
   version, and prints declared zones.
 - Default workspace roots no longer include the private `~/ZCodeProject`;
-  candidates are `~/IdeaProjects` and `~/Projects` (config overrides).
+  candidates are the `IdeaProjects` and `Projects` directories under home (config overrides).
 - `hub init` template now emits a schema-2 manifest.
 
 ## 0.7.4 — 2026-11-12
